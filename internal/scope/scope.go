@@ -117,13 +117,25 @@ func (s Scope) Resolve(supplied string, p Permission) (tag string, sharedHit boo
 // §6). List responses are filtered with this predicate before leaving the
 // gateway.
 func (s Scope) Allowed(finalTag string) bool {
+	return s.AllowedFor(finalTag, Read)
+}
+
+// AllowedFor is Allowed with an explicit permission: by-ID mutations (e.g.
+// document delete) must check Write against the owning tag, since a shared
+// tag can be readable but not writable for this user. The user's own
+// namespace always carries both permissions.
+func (s Scope) AllowedFor(finalTag string, p Permission) bool {
 	if strings.HasPrefix(finalTag, userPrefix+s.UserID+":") {
 		return true
 	}
 	for _, st := range s.shared {
-		if st.Tag == finalTag && st.Read.Allows(s.UserID) {
-			return true
+		if st.Tag != finalTag {
+			continue
 		}
+		if p == Write {
+			return st.Write.Allows(s.UserID)
+		}
+		return st.Read.Allows(s.UserID)
 	}
 	return false
 }

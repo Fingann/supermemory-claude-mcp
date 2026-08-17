@@ -144,6 +144,29 @@ func TestAllowed(t *testing.T) {
 	}
 }
 
+func TestAllowedFor_WritePermission(t *testing.T) {
+	// sondre may write platform:shared; alice may only read it.
+	for _, tt := range []struct {
+		user string
+		tag  string
+		perm Permission
+		want bool
+	}{
+		{"sondre", "user:sondre:repo_a", Write, true},
+		{"sondre", "platform:shared", Write, true},
+		{"alice", "platform:shared", Write, false},
+		{"alice", "platform:shared", Read, true},
+		{"alice", "team:secrets", Write, true},
+		{"sondre", "team:secrets", Write, false},
+		{"sondre", "user:alice:repo_a", Write, false},
+	} {
+		s := mustScope(t, tt.user)
+		if got := s.AllowedFor(tt.tag, tt.perm); got != tt.want {
+			t.Errorf("user %s: AllowedFor(%q, %v) = %v, want %v", tt.user, tt.tag, tt.perm, got, tt.want)
+		}
+	}
+}
+
 func TestDisplay(t *testing.T) {
 	s := mustScope(t, "sondre")
 	tests := []struct{ in, want string }{

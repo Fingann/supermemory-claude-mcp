@@ -10,9 +10,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
-
 	"supermemory-mcp/internal/scope"
+	"time"
 )
 
 type Config struct {
@@ -51,6 +50,7 @@ type SupermemoryConfig struct {
 	// BaseURL is the supermemory-server base URL, e.g. http://localhost:6767.
 	BaseURL string
 	// APIKey is the master key attached to every upstream request.
+	//nolint:gosec // G117: this field intentionally holds the secret loaded from SUPERMEMORY_API_KEY; it is never serialized or logged.
 	APIKey string
 	// HTTPTimeout bounds every outbound call to supermemory-server.
 	HTTPTimeout time.Duration
