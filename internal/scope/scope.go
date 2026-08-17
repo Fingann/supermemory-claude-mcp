@@ -1,0 +1,144 @@
+// Package scope implements the tag-namespacing rules from
+// docs/supermemory-tag-enforcement-design.md: every container tag that reaches
+// the upstream supermemory-server either embeds the authenticated user's
+// identity (`user:<id>:<tag>`) or is taken verbatim from the static shared-tag
+// allowlist. There is no pass-through path. The package is pure — no HTTP, no
+// generated-client types — so the whole isolation argument is testable in
+// isolation (see the fuzz test).
+package scope
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+var (
+	// ErrInvalidTag marks a supplied tag that failed validation (charset,
+	// length, or a final tag exceeding the upstream limit).
+	ErrInvalidTag = errors.New("invalid tag")
+	// ErrSharedWriteDenied marks a write to a shared tag the user may only read.
+	ErrSharedWriteDenied = errors.New("no write access to shared tag")
+	// ErrSharedReadDenied marks a read of a shared tag the user may not read.
+	// (An alias match is authoritative: it never silently falls through to the
+	// user's personal namespace, which would shadow the alias and hide the
+	// misconfiguration.)
+	ErrSharedReadDenied = errors.New("no read access to shared tag")
+)
+
+// Permission is the access class a Resolve call needs on the resolved tag:
+// Read for search/list/profile/get, Write for add/update/delete.
+type Permission uint8
+
+// The permission classes checked against a shared tag's access lists.
+const (
+	Read Permission = iota
+	Write
+)
+
+const (
+	// defaultTag is what an empty supplied tag maps to (design doc §3.1).
+	defaultTag = "default"
+	// userPrefix starts every personal final tag; banned in shared upstream tags.
+	userPrefix = "user:"
+	// maxFinalTagLen is supermemory's containerTag length limit. Checked
+	// explicitly in Resolve because the regex arithmetic alone does not
+	// guarantee it (5 + 36 + 1 + 60 = 102 > 100).
+	maxFinalTagLen = 100
+)
+
+var (
+	// suppliedTagRe validates client-supplied tags and shared aliases. `:` is
+	// forbidden so the `user:<id>:<tag>` structure is unambiguous — this is the
+	// anti-prefix-smuggling rule (design doc §3.1); do not relax it.
+	suppliedTagRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,60}$`)
+	// userIDRe validates the authenticated user ID used in the prefix. 36 chars
+	// so a future Entra `oid` (a GUID) is a valid UserID without a mapping layer.
+	userIDRe = regexp.MustCompile(`^[a-z0-9_-]{1,36}$`)
+)
+
+// Scope is one authenticated user's tag-resolution context: their identity
+// prefix plus the deploy-time shared-tag allowlist. Construct via New; the
+// shared list must already have passed ValidateShared (done at config load).
+type Scope struct {
+	// UserID is the verified caller identity embedded in every personal tag.
+	UserID string
+	shared []SharedTag
+}
+
+// New builds a Scope for the verified user ID, rejecting IDs outside the
+// sanitized charset (`:` in particular would break the tag structure).
+func New(userID string, shared []SharedTag) (Scope, error) {
+	if !userIDRe.MatchString(userID) {
+		return Scope{}, fmt.Errorf("user id %q must match %s", userID, userIDRe)
+	}
+	return Scope{UserID: userID, shared: shared}, nil
+}
+
+// Resolve maps a client-supplied tag to the final upstream containerTag.
+// Resolution order (design doc §7): a shared-alias match resolves to the
+// allowlist's upstream tag after a permission check; anything else is
+// validated and prefixed with the caller's identity. Empty maps to "default".
+// There is no code path that returns client input unmodified.
+func (s Scope) Resolve(supplied string, p Permission) (tag string, sharedHit bool, err error) {
+	if supplied == "" {
+		supplied = defaultTag
+	}
+	for _, st := range s.shared {
+		if st.Alias != supplied {
+			continue
+		}
+		switch p {
+		case Write:
+			if !st.Write.Allows(s.UserID) {
+				return "", false, fmt.Errorf("shared tag %q: %w", supplied, ErrSharedWriteDenied)
+			}
+		default:
+			if !st.Read.Allows(s.UserID) {
+				return "", false, fmt.Errorf("shared tag %q: %w", supplied, ErrSharedReadDenied)
+			}
+		}
+		return st.Tag, true, nil
+	}
+	if !suppliedTagRe.MatchString(supplied) {
+		return "", false, fmt.Errorf("tag %q must match %s: %w", supplied, suppliedTagRe, ErrInvalidTag)
+	}
+	final := userPrefix + s.UserID + ":" + supplied
+	if len(final) > maxFinalTagLen {
+		return "", false, fmt.Errorf("tag %q: final tag %q exceeds %d chars: %w",
+			supplied, final, maxFinalTagLen, ErrInvalidTag)
+	}
+	return final, false, nil
+}
+
+// Allowed reports whether a final tag returned by upstream is visible to this
+// scope: the user's own namespace, or a shared tag they may read (design doc
+// §6). List responses are filtered with this predicate before leaving the
+// gateway.
+func (s Scope) Allowed(finalTag string) bool {
+	if strings.HasPrefix(finalTag, userPrefix+s.UserID+":") {
+		return true
+	}
+	for _, st := range s.shared {
+		if st.Tag == finalTag && st.Read.Allows(s.UserID) {
+			return true
+		}
+	}
+	return false
+}
+
+// Display maps a final upstream tag back to what the client should see: the
+// user's own prefix is stripped, shared tags render as their alias. A tag that
+// is neither (which Allowed-filtered output never contains) is returned as-is.
+func (s Scope) Display(finalTag string) string {
+	if rest, ok := strings.CutPrefix(finalTag, userPrefix+s.UserID+":"); ok {
+		return rest
+	}
+	for _, st := range s.shared {
+		if st.Tag == finalTag {
+			return st.Alias
+		}
+	}
+	return finalTag
+}
