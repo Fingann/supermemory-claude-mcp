@@ -1,0 +1,58 @@
+version: "2"
+run:
+  tests: true
+linters:
+  enable:
+    - depguard
+    - gocritic
+    - gosec
+    - revive
+  settings:
+    depguard:
+      rules:
+        # The generated supermemory client must only ever be driven through the
+        # ScopedClient in internal/scoped — that is where tag enforcement lives.
+        # Any other import would be a path around the isolation boundary.
+        smclient-boundary:
+          files:
+            - "!**/internal/scoped/**"
+            - "!**/internal/smclient/**"
+          deny:
+            - pkg: supermemory-mcp/internal/smclient
+              desc: smclient may only be imported from internal/scoped
+    revive:
+      rules:
+        - name: var-declaration
+        - name: blank-imports
+        - name: exported
+        - name: indent-error-flow
+        - name: if-return
+        - name: receiver-naming
+        - name: unexported-return
+        - name: unused-parameter
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    rules:
+      # Security checks on test files are noise: tests are not production
+      # attack surface (e.g. G112 on a throwaway *http.Server in a unit test).
+      - path: _test\.go
+        linters:
+          - gosec
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+formatters:
+  enable:
+    - gofumpt
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$

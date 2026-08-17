@@ -1,0 +1,27 @@
+# Binaries / build output
+/bin/
+*.exe
+*.test
+*.out
+
+# Go workspace file
+go.work
+go.work.sum
+
+# Coverage
+coverage.txt
+coverage.html
+
+# Local environment (keep .env.example tracked)
+.env
+.env.local
+
+# Intermediate spec-conversion output (the final converted spec IS tracked)
+/openapi/.down-converted.json
+
+# Editor / OS
+.DS_Store
+.idea/
+# Ignore editor-local VS Code state but share the debug launch config.
+.vscode/*
+!.vscode/launch.json

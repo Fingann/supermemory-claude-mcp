@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/oapi-codegen/oapi-codegen/HEAD/configuration-schema.json
+package: smclient
+output: internal/smclient/client.gen.go
+generate:
+  client: true
+  models: true
+output-options:
+  # The supermemory spec is mostly untagged, so include-tags is unusable; the
+  # generated surface is pinned to exactly the operations the MCP tools drive:
+  # the v4 memories surface plus the v3 documents surface (v4 has no by-ID
+  # document operations).
+  include-operation-ids:
+    - postV4Search
+    - postV4Memories
+    - postV4MemoriesList
+    - patchV4Memories
+    - deleteV4Memories
+    - postV4Profile
+    - postV3Documents
+    - postV3DocumentsList
+    - getV3DocumentsById
+    - deleteV3DocumentsById
