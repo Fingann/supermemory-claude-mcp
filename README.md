@@ -5,14 +5,16 @@ The self-hosted binary is single-tenant — one master API key, no access contro
 between container tags — so this gateway can enforce per-user isolation: every
 tag that reaches upstream embeds the authenticated caller's identity
 (`user:<id>:<tag>`) or comes verbatim from a deploy-time shared-tag allowlist.
-That enforcement is opt-in (`AUTH_MODE=api SCOPE_MODE=enforced`); out of the
+That enforcement is opt-in (`AUTH_MODE=sso SCOPE_MODE=enforced`); out of the
 box the binary runs as a plain, unauthenticated supermemory agent. See
 [Modes](#modes). The design of record is
-[docs/supermemory-tag-enforcement-design.md](docs/supermemory-tag-enforcement-design.md).
+[docs/supermemory-tag-enforcement-design.md](docs/supermemory-tag-enforcement-design.md);
+Claude Code client setup is
+[docs/claude-code-setup.md](docs/claude-code-setup.md).
 
 ```
 MCP client --bearer--> /mcp (StreamableHTTP, modelcontextprotocol/go-sdk)
-  auth.RequireBearerToken(static verifier)     internal/auth      (AUTH_MODE=api; Entra seam)
+  auth.RequireBearerToken(OIDC | static)       internal/auth      (AUTH_MODE=sso | api)
   tool handlers on Deps, do[Out] helper        internal/tools
   scope.New(userID, shared).Resolve(...)       internal/scope     (pure, fuzz-tested)
   scoped.Client (only importer of smclient)    internal/scoped    (enforcement + audit)
@@ -71,7 +73,7 @@ Two independent switches, both defaulting to "plain supermemory agent":
 
 | Var | Values | Default | Meaning |
 |---|---|---|---|
-| `AUTH_MODE` | `none` / `api` / `sso` | `none` | `none` serves `/mcp` unauthenticated; `api` requires a bearer token from `AUTH_TOKENS`; `sso` is reserved for Entra ID and refuses to start today |
+| `AUTH_MODE` | `none` / `api` / `sso` | `none` | `none` serves `/mcp` unauthenticated; `api` requires a bearer token from `AUTH_TOKENS` (static, for development); `sso` verifies OIDC access tokens from an identity provider |
 | `SCOPE_MODE` | `passthrough` / `enforced` | `passthrough` | `passthrough` sends the supplied project upstream verbatim; `enforced` rewrites it to `user:<id>:<project>` and filters responses |
 
 Valid combinations:
@@ -79,18 +81,99 @@ Valid combinations:
 | `AUTH_MODE` | `SCOPE_MODE` | Result |
 |---|---|---|
 | `none` | `passthrough` | **Default.** Plain supermemory agent: no auth, no isolation, one shared tag space. |
-| `api` | `enforced` | The isolating gateway the design doc describes. |
-| `api` | `passthrough` | Callers are authenticated and audited, but **not isolated** — everyone shares one tag space. |
+| `sso` | `enforced` | **The production configuration**: real user identities from the identity provider, per-user isolation. |
+| `sso` | `passthrough` | Callers are authenticated and audited, but **not isolated** — everyone shares one tag space. |
+| `api` | `enforced` | The same isolating gateway with static dev tokens instead of a provider. |
+| `api` | `passthrough` | Authenticated and audited, **not isolated**. |
 | `none` | `enforced` | **Rejected at startup**: there is no identity to scope to (deliberately no `DEFAULT_USER_ID`). |
 
-Two configurations are refused outright rather than silently reinterpreted:
+Configurations refused outright rather than silently reinterpreted:
 
 - `AUTH_TOKENS` set while `AUTH_MODE` is `none` — otherwise a deployment that
   upgrades without touching its config would go from authenticated to open.
+- `AUTH_TOKENS` set while `AUTH_MODE` is `sso` — every identity comes from the
+  provider, so a static token map would be a second, unaudited way in.
+- `OIDC_ISSUER` or `OIDC_AUDIENCE` set while `AUTH_MODE` is not `sso` — the same
+  fail-loud rule: an operator who configured an identity provider and mistyped
+  the mode must not get an unauthenticated server instead.
+- Any of `OIDC_ISSUER`, `OIDC_AUDIENCE`, `MCP_RESOURCE_URL`,
+  `MCP_RESOURCE_METADATA_URL` missing under `sso`, or an `OIDC_ISSUER` that is
+  not an absolute URL — discovery could never resolve it, so it fails at startup
+  rather than on the first request.
 - `SHARED_TAGS` set while `SCOPE_MODE` is `passthrough` — aliases mean nothing
   when the real tag is already addressable, so honoring the list would be a no-op.
 
-**Upgrading an existing deployment:** set **both** `AUTH_MODE=api` **and**
+### SSO (`AUTH_MODE=sso`)
+
+Inbound RS256 JWT access tokens are verified against the issuer's published keys
+(OIDC discovery, JWKS with rotation). The configuration is **provider-generic** —
+nothing in the code or the env names mentions any vendor — so Entra ID, Keycloak,
+Auth0 or Dex all work with their own issuer and audience values.
+
+Under `sso` the gateway also serves
+`GET /.well-known/oauth-protected-resource` (RFC 9728), outside the bearer
+middleware because a client with no token has to be able to read it. A tokenless
+request to `/mcp` gets `401` with
+`WWW-Authenticate: Bearer resource_metadata=...`, which is how an MCP client
+discovers where to authenticate without being told out of band.
+
+Identity: `OIDC_USER_ID_CLAIM` picks the claim that becomes the user, and under
+`SCOPE_MODE=enforced` the `<id>` in every `user:<id>:<project>` tag. It must
+match `[a-zA-Z0-9_-]{1,64}`; a token whose identity does not is rejected with a
+`401` and one clear log line, rather than breaking every tool call later. Case is
+significant and identities are never normalized — folding case could merge two
+distinct provider subjects into one namespace. Because the final tag must fit
+upstream's 100-char limit, a long identity shrinks the usable project name: a
+36-char `oid` leaves 58 characters, a 64-char identity leaves 30. A non-GUID
+claim logs that budget at startup.
+
+Client setup for Claude Code (the `claude mcp add` one-liner, a project
+`.mcp.json`, and the read-only auto-approve list) is in
+[docs/claude-code-setup.md](docs/claude-code-setup.md).
+
+#### Deployment example: Microsoft Entra ID
+
+**Not done yet — this is the ops to-do**, and nothing below has been run against
+a live tenant. The `sso` path is verified only against a local test issuer.
+
+1. Register a new server application for supermemory-mcp with
+   `requestedAccessTokenVersion: 2`.
+2. Set its Application ID URI to the server origin (e.g.
+   `https://supermemory-mcp.<host>/`, and `api://<appid>`).
+3. Expose a delegated scope `mcp.tools`.
+4. Grant the existing shared public client `mcp-client`
+   (`<client-id>`) delegated permission to it, with
+   admin consent.
+
+Then:
+
+```sh
+OIDC_ISSUER=https://login.microsoftonline.com/<tenant-guid>/v2.0
+OIDC_AUDIENCE=<server app GUID>
+OIDC_USER_ID_CLAIM=oid
+MCP_SCOPES=mcp.tools
+MCP_SCOPES_SUPPORTED=https://supermemory-mcp.<host>//mcp.tools
+```
+
+Three Entra-specific details, each of which costs a debugging loop if missed:
+
+- **Use the tenant GUID in the issuer**, not the domain form: the token's `iss`
+  is compared exactly against the discovery document's, and the domain form does
+  not match.
+- **`OIDC_USER_ID_CLAIM=oid`**, not the `sub` default: `oid` is stable per user
+  per tenant across applications, while `sub` is per-application (a second app
+  would see the same person as a different user).
+- **The advertised scope needs the double slash.** Entra emits the short
+  `mcp.tools` in `scp`, but rejects an authorize request that pairs a bare scope
+  with a resource indicator (AADSTS9010010), and it byte-compares the resource
+  prefix — so with an Application ID URI of `https://host/` the advertised value
+  must be `https://host//mcp.tools`. That is what `MCP_SCOPES_SUPPORTED` exists
+  for.
+
+Any other OIDC provider needs only its own issuer and audience, and can keep the
+`sub` default.
+
+**Upgrading a pre-`AUTH_MODE` deployment:** set **both** `AUTH_MODE=api` **and**
 `SCOPE_MODE=enforced` to keep today's behavior. `AUTH_MODE=api` alone keeps the
 401s but dissolves isolation: every `user:<id>:<project>` tag becomes
 addressable by every caller (passthrough permits `:` precisely so pre-existing
@@ -105,8 +188,17 @@ a warning that `/mcp` is open.
 | `SUPERMEMORY_BASE_URL` | no | `http://localhost:6767` | the self-hosted supermemory-server default |
 | `SUPERMEMORY_API_KEY` | yes | — | the instance master key; never leaves the gateway |
 | `AUTH_MODE` | no | `none` | `none` / `api` / `sso`; see [Modes](#modes) |
-| `SCOPE_MODE` | no | `passthrough` | `passthrough` / `enforced`; `enforced` requires `AUTH_MODE=api` |
-| `AUTH_TOKENS` | iff `AUTH_MODE=api` | — | `userid=token,userid=token`; user IDs `[a-z0-9_-]{1,36}`. Rejected when `AUTH_MODE=none` |
+| `SCOPE_MODE` | no | `passthrough` | `passthrough` / `enforced`; `enforced` requires `AUTH_MODE=sso` or `api` |
+| `AUTH_TOKENS` | iff `AUTH_MODE=api` | — | `userid=token,userid=token`; user IDs `[a-zA-Z0-9_-]{1,64}`. Rejected under `none` and `sso` |
+| `OIDC_ISSUER` | iff `AUTH_MODE=sso` | — | full issuer URL; discovery runs at `<issuer>/.well-known/openid-configuration` and the token's `iss` must match it exactly. Rejected under other modes |
+| `OIDC_AUDIENCE` | iff `AUTH_MODE=sso` | — | expected `aud` — this server's identifier at the provider. Rejected under other modes |
+| `OIDC_USER_ID_CLAIM` | no | `sub` | claim that becomes the identity; set `oid` on Entra ID. See [SSO](#sso-auth_modesso) |
+| `MCP_RESOURCE_URL` | iff `AUTH_MODE=sso` | — | resource identifier published in the protected-resource metadata |
+| `MCP_RESOURCE_METADATA_URL` | iff `AUTH_MODE=sso` | — | absolute URL of this server's `/.well-known/oauth-protected-resource`; echoed in the 401 challenge |
+| `MCP_AUTHORIZATION_SERVERS` | no | `OIDC_ISSUER` | comma-separated; only needed when the authorization server is not the issuer |
+| `MCP_SCOPES` | no | `mcp.tools` | comma-separated scopes **required** on an inbound token (checked against `scp` or `scope`) |
+| `MCP_SCOPES_SUPPORTED` | no | `MCP_SCOPES` | scopes **advertised** to clients; Entra needs the double-slash form (see [SSO](#sso-auth_modesso)) |
+| `MCP_BEARER_METHODS` | no | `header` | advertised bearer methods |
 | `SHARED_TAGS` | no | none | JSON array, see `.env.example`; validated at load; optional per-tag `description` (≤500 chars) is the purpose line shown by `supermemory_list_projects`. `SCOPE_MODE=enforced` only |
 | `SUPERMEMORY_HTTP_TIMEOUT` | no | `15s` | Go duration |
 | `HTTP_ADDR` | no | `:6768` | |
@@ -148,6 +240,33 @@ curl -s -X POST localhost:6768/mcp \
 ```
 
 Here an added memory must log `resolved_tag=user:sondre:default`.
+
+The production configuration, against an identity provider:
+
+```sh
+SUPERMEMORY_API_KEY=<master-key> \
+AUTH_MODE=sso SCOPE_MODE=enforced \
+OIDC_ISSUER=https://login.microsoftonline.com/<tenant-guid>/v2.0 \
+OIDC_AUDIENCE=<server-app-guid> OIDC_USER_ID_CLAIM=oid \
+MCP_RESOURCE_URL=https://supermemory-mcp.<host>/ \
+MCP_RESOURCE_METADATA_URL=https://supermemory-mcp.<host>/.well-known/oauth-protected-resource \
+MCP_SCOPES_SUPPORTED=https://supermemory-mcp.<host>//mcp.tools \
+go run ./cmd/server
+
+# the discovery document, readable without a token
+curl -s localhost:6768/.well-known/oauth-protected-resource
+
+# a tokenless call must 401 AND say where to authenticate
+curl -s -o /dev/null -D - -X POST localhost:6768/mcp \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' \
+  | grep -Ei '^(HTTP/|WWW-Authenticate)'
+# HTTP/1.1 401 Unauthorized
+# Www-Authenticate: Bearer resource_metadata="https://.../.well-known/oauth-protected-resource", scope="mcp.tools"
+```
+
+A token for the wrong audience, an expired one, or one signed by another key is
+a `401`; a valid token missing `mcp.tools` is a `403`.
 
 `make test` / `make lint` / `make docker-build`.
 
@@ -207,12 +326,20 @@ vocabulary, but:
 
 ## Deferred (seams left in place)
 
-- **Entra ID auth**: `AUTH_MODE=sso` is the reserved slot — it parses, then
-  refuses to start. Landing it means replacing `auth.NewStaticVerifier` with an
-  OIDC verifier behind the same go-sdk `auth.TokenVerifier` seam and adding a
-  third case to the switch in `internal/mcpserver/server.go` (driftlock-mcp has
-  the reference implementation). User IDs already fit a 36-char Entra `oid`.
-- **PRM endpoint** (`/.well-known/oauth-protected-resource`) — arrives with Entra.
+- **Identity-provider registration**: `AUTH_MODE=sso` is implemented and verified
+  against a local test issuer, but no app registration exists yet, so it has
+  never run against a live provider. The steps and the Entra-specific traps are
+  in [Modes](#deployment-example-microsoft-entra-id); budget a debugging loop for
+  AADSTS errors.
+- **Deterministic transcript capture** is consciously dropped, not deferred: the
+  memory habits ride on the server instructions instead of a client hook, which
+  means a session can skip them. The escalation path, if recall turns out to miss
+  things, is a static SessionStart nudge and then an authenticated hook binary
+  (see [docs/claude-code-setup.md](docs/claude-code-setup.md)).
+- **Self-hosted distillation quality** is unverified: whether
+  `supermemory_get_profile` returns something useful after real
+  `add_memories` writes still needs a live check against supermemory-server. If
+  it is weak, the instructions should favor `supermemory_search` for context.
 - **CI pipeline / ECR terraform / kustomize deploy** — mirror driftlock-mcp's
   when this graduates from dev.
 - **Audit retention**: the design doc requires ≥90 days; that is the deploy

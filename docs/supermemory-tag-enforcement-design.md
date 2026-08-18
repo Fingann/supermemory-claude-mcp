@@ -267,8 +267,9 @@ someone who just wants MCP access to their own server. Two env switches select
 between them, and **both default to the plain agent**:
 
 - `AUTH_MODE` = `none` (default) | `api` | `sso`. `api` is the static bearer
-  verifier described in §2; `none` installs no middleware at all; `sso` is the
-  reserved Entra ID slot and refuses to start until that verifier lands.
+  verifier described in §2; `none` installs no middleware at all; `sso` verifies
+  OIDC access tokens from an identity provider (see the 2026-08-18 SSO amendment
+  below).
 - `SCOPE_MODE` = `passthrough` (default) | `enforced`. `enforced` is this
   document. `passthrough` uses the supplied project verbatim as the upstream
   container tag.
@@ -325,3 +326,74 @@ callers are authenticated and audited by real identity, but share one tag space.
 That is a legitimate deployment (an authenticated team agent), and it is the
 combination an operator lands in by half-following the upgrade note, so the
 README states its consequence explicitly.
+
+## Amendment 2026-08-18: `AUTH_MODE=sso` (OIDC identities)
+
+§2 assumed the caller's identity would arrive from Entra ID specifically. It
+arrives from **any** compliant OIDC provider instead: the verifier is
+configuration-driven (`OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_USER_ID_CLAIM`) and
+no identity provider is named anywhere in the code or the env names. Entra is
+this deployment's values, and the README carries them as an example.
+
+RS256 JWT access tokens are verified against the issuer's published keys via
+OIDC discovery, behind the same go-sdk `auth.TokenVerifier` seam the static
+verifier uses — so §3–§8 are untouched. Everything downstream still keys off
+`TokenInfo.UserID` alone and cannot tell the two verifiers apart. RS256 is
+pinned rather than read from issuer metadata, so `none` is unreachable.
+
+### The tenant is pinned by the issuer, not by a claim
+
+Driftlock-mcp checks Entra's `tid` claim explicitly. That is redundant here:
+exact issuer matching already pins the tenant for a per-tenant issuer, and a
+`tid` check would be Entra-specific logic in a provider-generic verifier.
+
+### Which claim is the identity, and what that costs
+
+`OIDC_USER_ID_CLAIM` defaults to the standard `sub`. Entra deployments set `oid`,
+which is stable per user per tenant across applications where `sub` is
+per-application — two apps would otherwise see one person as two users, each with
+their own namespace.
+
+The consequence for §3.1 is a widened user-ID charset:
+`[a-zA-Z0-9_-]{1,64}`, up from `[a-z0-9_-]{1,36}`. Real subject values are
+mixed-case and longer than a GUID (an Entra `sub` is ~43 base64url characters).
+Two rules hold that open door closed:
+
+- **`:` stays banned.** That was always the anti-prefix-smuggling rule (rule 4),
+  never a charset preference.
+- **Identities are never normalized.** Case-folding would map two distinct
+  provider subjects onto one namespace — a cross-user leak, i.e. exactly what
+  this document exists to prevent. Case is therefore significant, and a test
+  asserts the namespaces stay disjoint in both directions.
+
+Since a 64-char identity plus a 60-char project would be 130 characters, the
+explicit final-length check (§3.1's 100-char `containerTag` bound) is now what
+protects the limit, not the regex arithmetic. A long identity simply shrinks the
+usable project name: a 36-char `oid` leaves 58 characters, a 64-char identity
+leaves 30. A non-GUID claim logs that budget at startup.
+
+An identity that cannot be expressed in a tag at all (`auth0|abc123`,
+`user@example.com`) is rejected during verification under enforced scoping, as a
+401 with one clear log line — rather than verifying successfully and breaking all
+eleven tools later for a reason the caller cannot act on.
+
+### Discovery endpoint
+
+Under `sso` the gateway serves `/.well-known/oauth-protected-resource`
+(RFC 9728) outside the bearer middleware, and the 401 from `/mcp` carries
+`WWW-Authenticate: Bearer resource_metadata=...`. A client that has never
+authenticated must be able to read that document, and it contains no secrets —
+only the resource identifier, its authorization servers, and the scopes to ask
+for. The scopes advertised there are a separate setting from the scopes validated
+on an inbound token, because Entra requires the fully-qualified (double-slash)
+form in an authorize request while emitting the short form in `scp`.
+
+### Safety rules, extended
+
+The §"Safety rules at config load" list gains two refusals in the same spirit:
+
+- `AUTH_TOKENS` with `AUTH_MODE=sso`: a static token map alongside a provider is
+  a second, unaudited way in.
+- `OIDC_ISSUER`/`OIDC_AUDIENCE` with any other `AUTH_MODE`: an operator who
+  configured a provider and mistyped the mode must not get an unauthenticated
+  server. Same reasoning as the `AUTH_TOKENS`-under-`none` refusal.
