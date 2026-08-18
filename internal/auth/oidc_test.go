@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -392,5 +393,77 @@ func TestOIDCVerifier_RejectsUnscopableIdentity(t *testing.T) {
 	good := iss.token(t, "server-app-guid", map[string]any{"sub": "clean-subject"})
 	if _, err := verify(context.Background(), good, nil); err != nil {
 		t.Fatalf("a scopable identity must verify: %v", err)
+	}
+}
+
+// captureLogs redirects the default logger for the duration of one test and
+// returns a func yielding everything logged. Log CONTENT is the unit under test
+// below: the rejection path returns the same opaque ErrInvalidToken whatever went
+// wrong, so the log line is the only thing an operator can debug from.
+func captureLogs(t *testing.T) func() string {
+	t.Helper()
+	var buf strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return buf.String
+}
+
+// TestTokenInfo_ClaimFailuresAreDistinguishable: pointing OIDC_USER_ID_CLAIM at
+// an array-valued claim (`roles`, `groups`, Okta-style multi-values) is an easy
+// misconfiguration to make. Reporting it as "missing" — which is what happens
+// when stringClaim's error is discarded — sends the operator looking for a claim
+// that is right there in the token. Each of the three failures has to name itself.
+func TestTokenInfo_ClaimFailuresAreDistinguishable(t *testing.T) {
+	tests := []struct {
+		name    string
+		claim   string
+		kv      map[string]any
+		wantLog []string
+		denyLog string
+	}{
+		{
+			name:    "wrong shape says so, not missing",
+			claim:   "roles",
+			kv:      map[string]any{"sub": "alice", "roles": []string{"admin", "dev"}},
+			wantLog: []string{"user_id_claim_unusable", "roles", "not a string"},
+			denyLog: "missing",
+		},
+		{
+			name:    "absent claim reports the underlying reason",
+			claim:   "oid",
+			kv:      map[string]any{"sub": "alice"},
+			wantLog: []string{"user_id_claim_unusable", "oid", "not present"},
+		},
+		{
+			name:    "present but blank is its own case",
+			claim:   "sub",
+			kv:      map[string]any{"sub": ""},
+			wantLog: []string{"empty_user_id", "sub"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := captureLogs(t)
+
+			if _, err := tokenInfo(claims(t, tt.kv), OIDCOptions{UserIDClaim: tt.claim}); !errors.Is(err, sdkauth.ErrInvalidToken) {
+				t.Fatalf("expected ErrInvalidToken, got %v", err)
+			}
+			got := logs()
+			for _, want := range tt.wantLog {
+				if !strings.Contains(got, want) {
+					t.Errorf("log should mention %q, got: %s", want, got)
+				}
+			}
+			if tt.denyLog != "" && strings.Contains(got, tt.denyLog) {
+				t.Errorf("log must not claim %q for a present-but-wrong-shaped claim, got: %s", tt.denyLog, got)
+			}
+			// Whatever else it says, it must never echo a claim value.
+			for _, secret := range []string{"admin", "alice"} {
+				if strings.Contains(got, secret) {
+					t.Errorf("log leaked a claim value (%q): %s", secret, got)
+				}
+			}
+		})
 	}
 }

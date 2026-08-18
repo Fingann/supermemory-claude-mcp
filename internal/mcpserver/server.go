@@ -27,8 +27,21 @@ const (
 	// hang it.
 	providerBootTimeout = 10 * time.Second
 	// sessionTimeout reclaims MCP sessions whose client went away without
-	// closing them.
-	sessionTimeout = 5 * time.Minute
+	// closing them. It is deliberately measured in hours, not minutes: in go-sdk
+	// v1.6.1 the idle timer is paused and reset ONLY by POST requests
+	// (streamable.go:541 guards on http.MethodPost), so an open standalone SSE
+	// stream does not hold a session alive — the SDK carries a TODO about exactly
+	// that and tells clients to send keepalive pings, which we cannot assume they
+	// do. At minute scale the timer therefore reclaims *live* sessions: an
+	// interactive session idle while its user reads code or goes to lunch gets
+	// Close()d, its stream torn down, and the next tool call POSTs a session ID
+	// the server has forgotten. Recovery then depends entirely on the client
+	// re-initializing.
+	//
+	// The goal is only to stop ABANDONED sessions accumulating, which a bound
+	// this side of "overnight" achieves without touching anything in use. Revisit
+	// if the SDK starts pausing the timer for SSE streams.
+	sessionTimeout = 12 * time.Hour
 )
 
 func NewHandler(cfg config.Config) (http.Handler, error) {
@@ -97,7 +110,7 @@ func NewHandler(cfg config.Config) (http.Handler, error) {
 // Under enforced scoping the verified identity also has to be usable as a tag
 // component, so the scope package's own validation is handed to the verifier:
 // an identity that cannot be scoped is then a 401 with one clear log line,
-// instead of eleven tools failing later for a reason the caller cannot act on.
+// instead of every tool failing later for a reason the caller cannot act on.
 func newOIDCVerifier(cfg config.Config) (auth.TokenVerifier, error) {
 	opts := smauth.OIDCOptions{
 		Issuer:      cfg.OIDC.Issuer,
@@ -109,7 +122,7 @@ func newOIDCVerifier(cfg config.Config) (auth.TokenVerifier, error) {
 			_, err := scope.New(userID, nil)
 			return err
 		}
-		warnIfIdentityBudgetTight(cfg.OIDC.UserIDClaim)
+		logIdentityBudget(cfg.OIDC.UserIDClaim)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), providerBootTimeout)
@@ -117,18 +130,25 @@ func newOIDCVerifier(cfg config.Config) (auth.TokenVerifier, error) {
 	return smauth.NewOIDCVerifier(ctx, opts)
 }
 
-// warnIfIdentityBudgetTight flags the one way a claim choice can bite at
-// runtime: `user:<id>:<project>` has to fit upstream's 100-char container-tag
-// limit, so a long identity eats into the usable project-name length. GUID-
-// shaped claims (Entra's `oid`) are always safe; a `sub` can be much longer,
-// and its length is unknown until the first token arrives.
-func warnIfIdentityBudgetTight(claim string) {
-	if claim == "oid" {
-		return
-	}
-	slog.Warn("enforced scoping with a non-GUID identity claim: long identities shrink the usable project-name length; "+
-		"set OIDC_USER_ID_CLAIM=oid on Entra ID for a fixed 36-char identity",
-		"user_id_claim", claim, "max_final_tag_len", scope.MaxFinalTagLen)
+// logIdentityBudget records how the claim choice interacts with the tag budget:
+// `user:<id>:<project>` has to fit upstream's 100-char container-tag limit, so a
+// long identity eats into the usable project-name length. GUID-shaped claims
+// (Entra's `oid`) are fixed at 36 characters; a `sub` can be longer, and its
+// length is not knowable until the first token arrives.
+//
+// Info, not Warn, and emitted for every claim including `oid`. It used to warn
+// on anything but `oid`, which meant every Keycloak/Auth0/Dex deployment running
+// the DOCUMENTED DEFAULT (`sub`) logged a warning on every boot for a perfectly
+// correct configuration — the same permanently-stuck-on misconfiguration signal
+// that the startup probe was just fixed to stop emitting. There is nothing to act
+// on here: an identity that genuinely cannot be scoped is rejected at
+// verification with its own error, and an over-long tag fails its own call with a
+// message naming the limit.
+func logIdentityBudget(claim string) {
+	slog.Info("enforced scoping: identity claim eats into the project-name budget",
+		"user_id_claim", claim,
+		"max_final_tag_len", scope.MaxFinalTagLen,
+		"note", "a 36-char GUID leaves 58 characters for a project name; set OIDC_USER_ID_CLAIM=oid on Entra ID for that fixed length")
 }
 
 // ProtectedResourceMetadataHandler serves the RFC 9728 document that tells an

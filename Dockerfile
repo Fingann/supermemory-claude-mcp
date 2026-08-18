@@ -22,4 +22,11 @@ WORKDIR /
 COPY --from=build /out/$TARGETARCH/supermemory-mcp /supermemory-mcp
 USER nonroot:nonroot
 EXPOSE 6768
+# The image is a deployment artifact, so it opts out of the dev-only convenience
+# defaults: under ENV=dev an unset SUPERMEMORY_BASE_URL silently falls back to
+# http://localhost:6767, which inside a container is the container itself. Setting
+# it here means a deployment that forgets the upstream URL fails at startup with a
+# clear message instead of failing every tool call. Override with -e ENV=dev to
+# run the image against a supermemory-server on the host network.
+ENV ENV=container
 ENTRYPOINT ["/supermemory-mcp"]

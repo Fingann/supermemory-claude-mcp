@@ -34,13 +34,25 @@ type Result struct {
 	Err    error
 }
 
-// Probe issues one authenticated GET /v3/settings — the cheapest call that
+// probePath is the endpoint the probe calls: the cheapest documented
+// authenticated GET that needs no parameters and no body.
+//
+// It is emphatically NOT /v3/settings, which this probe used to call. The
+// vendored spec declares /v3/settings as PATCH-only, so a GET could never
+// return 2xx: StatusOK was unreachable and a perfectly healthy deployment
+// logged "unexpected response to the startup probe" on every boot — the exact
+// misconfiguration signal this package exists to provide, permanently stuck on.
+// /v3/container-tags/list takes no parameters and declares a 401, so it
+// exercises reachability and the master key together, which is the whole job.
+const probePath = "/v3/container-tags/list"
+
+// Probe issues one authenticated request to probePath — the cheapest call that
 // exercises both reachability and the key — bounded by timeout.
 func Probe(ctx context.Context, baseURL, apiKey string, timeout time.Duration) Result {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/v3/settings", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+probePath, nil)
 	if err != nil {
 		return Result{Status: StatusUnreachable, Err: err}
 	}

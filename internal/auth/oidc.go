@@ -93,8 +93,22 @@ func NewOIDCVerifier(ctx context.Context, opts OIDCOptions) (sdkauth.TokenVerifi
 // testable without an issuer.
 func tokenInfo(claims map[string]json.RawMessage, opts OIDCOptions) (*sdkauth.TokenInfo, error) {
 	userID, err := stringClaim(claims, opts.UserIDClaim)
-	if err != nil || userID == "" {
-		slog.Warn("token verification failed", "reason", "missing_user_id", "claim", opts.UserIDClaim)
+	if err != nil {
+		// stringClaim already distinguishes an absent claim from a present one of
+		// the wrong shape, and the distinction is the whole diagnostic value of
+		// this line: pointing OIDC_USER_ID_CLAIM at an array-valued claim
+		// (`roles`, `groups`, Okta-style multi-values) is an easy misconfiguration
+		// to make and an impossible one to debug if the log says the claim is
+		// "missing" when it is right there in the token. Neither message includes
+		// any claim VALUE, so this is safe to log.
+		slog.Warn("token verification failed", "reason", "user_id_claim_unusable",
+			"claim", opts.UserIDClaim, "error", err.Error())
+		return nil, sdkauth.ErrInvalidToken
+	}
+	if userID == "" {
+		// Present, a string, and empty: the provider is emitting a blank identity,
+		// which is a different problem from either of the above.
+		slog.Warn("token verification failed", "reason", "empty_user_id", "claim", opts.UserIDClaim)
 		return nil, sdkauth.ErrInvalidToken
 	}
 	if opts.ValidateUserID != nil {

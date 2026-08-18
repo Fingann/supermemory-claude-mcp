@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os/signal"
 	"supermemory-mcp/internal/config"
 	"supermemory-mcp/internal/logging"
@@ -43,6 +44,43 @@ func probeUpstream(cfg config.Config) {
 	}
 }
 
+// wellKnownPRMPath is the unsuffixed protected-resource-metadata path from
+// RFC 9728. A client that derives the location itself, rather than reading it
+// out of the 401's WWW-Authenticate header, will ask for exactly this.
+const wellKnownPRMPath = "/.well-known/oauth-protected-resource"
+
+// mountProtectedResourceMetadata registers the protected-resource-metadata
+// document and returns the paths it mounted, for the startup log.
+//
+// It mounts up to two paths on purpose. MCP_RESOURCE_METADATA_URL is free-form
+// operator config that is echoed verbatim in the 401's WWW-Authenticate header,
+// and RFC 9728 permits a per-resource suffix
+// (`/.well-known/oauth-protected-resource/mcp`); serving only the bare path
+// would 404 the very URL the gateway just told the client to fetch. Serving
+// only the configured path would instead break clients that derive the bare one
+// themselves. The document is identical either way, so both are served.
+//
+// It is deliberately outside the bearer middleware: a client discovers where to
+// authenticate by reading this document, so it must be readable with no token at
+// all. It contains no secrets — only the resource identifier, its authorization
+// servers, and the scopes to ask for. Mounted only under sso, since no other
+// mode has an authorization server to point at.
+func mountProtectedResourceMetadata(mux *http.ServeMux, cfg config.Config) []string {
+	handler := mcpserver.ProtectedResourceMetadataHandler(cfg)
+	// Config validated at load that this parses and carries a path.
+	u, _ := url.Parse(cfg.Metadata.ResourceMetadataURL)
+
+	paths := []string{u.Path}
+	mux.Handle(u.Path, handler)
+	if u.Path != wellKnownPRMPath {
+		// Guarded because ServeMux panics on a duplicate pattern, which in the
+		// common unsuffixed case would be a startup crash.
+		mux.Handle(wellKnownPRMPath, handler)
+		paths = append(paths, wellKnownPRMPath)
+	}
+	return paths
+}
+
 func Run() error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -75,15 +113,8 @@ func Run() error {
 
 	mux.Handle("/mcp", handler)
 	if cfg.Auth.Mode == config.AuthModeSSO {
-		// Deliberately outside the bearer middleware: a client discovers where to
-		// authenticate by reading this document, which it must therefore be able
-		// to read with no token at all. It contains no secrets — only the
-		// resource identifier, its authorization servers, and the scopes to ask
-		// for. Mounted only under sso, since no other mode has an authorization
-		// server to point at.
-		mux.Handle("/.well-known/oauth-protected-resource", mcpserver.ProtectedResourceMetadataHandler(cfg))
 		slog.Info("serving protected-resource metadata",
-			"path", "/.well-known/oauth-protected-resource",
+			"paths", mountProtectedResourceMetadata(mux, cfg),
 			"resource", cfg.Metadata.ResourceURL,
 			"authorization_servers", cfg.Metadata.AuthorizationServers,
 			"scopes_supported", cfg.Metadata.ScopesSupported)

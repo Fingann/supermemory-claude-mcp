@@ -108,7 +108,13 @@ func (d Deps) mapError(err error) error {
 		if d.Mode == scope.ModePassthrough {
 			return fmt.Errorf("%v — a project name is 1-100 characters of letters, digits, ':', '.', '_' or '-'; omit project entirely for the default space", err)
 		}
-		return fmt.Errorf("%v — a project name is 1-60 characters of letters, digits, '_' or '-' (':' is not allowed); omit project entirely for your default space", err)
+		// Deliberately not "1-60 characters": 60 is only the charset regex's
+		// bound, and the real budget is 100 minus the caller's identity prefix —
+		// as little as 30 characters for a long OIDC subject (see scope.userIDRe).
+		// Advising a retry within 60 would send the LLM straight back into the
+		// same rejection, and would contradict the wrapped error, which cites the
+		// 100-character final-tag limit.
+		return fmt.Errorf("%v — a project name is letters, digits, '_' and '-' only (no ':'), short enough that user:<your-id>:<project> fits in 100 characters; omit project entirely for your default space", err)
 	case errors.Is(err, scope.ErrSharedWriteDenied):
 		return fmt.Errorf("%v — you have read-only access to this shared project; write to one of your own projects instead", err)
 	case errors.Is(err, scope.ErrSharedReadDenied):

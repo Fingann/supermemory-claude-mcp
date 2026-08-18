@@ -12,6 +12,10 @@ import (
 // (AUTH_MODE=none, SCOPE_MODE=passthrough) regardless of the developer's shell.
 func setUpstreamEnv(t *testing.T) {
 	t.Helper()
+	// ENV is load-bearing now (it gates the upstream-URL default), so it has to be
+	// pinned here: a developer with ENV=prod exported would otherwise see every
+	// test in this file fail for a reason none of them are about.
+	t.Setenv("ENV", EnvDev)
 	t.Setenv("SUPERMEMORY_BASE_URL", "http://localhost:6767")
 	t.Setenv("SUPERMEMORY_API_KEY", "master-key")
 	t.Setenv("AUTH_MODE", "")
@@ -56,6 +60,82 @@ func setRequiredEnv(t *testing.T) {
 	setUpstreamEnv(t)
 	t.Setenv("AUTH_MODE", "api")
 	t.Setenv("AUTH_TOKENS", "sondre=devtoken,alice=alicetoken")
+}
+
+// TestLoad_SSO_ResourceIdentifierSchemes: MCP_RESOURCE_URL is an OAuth resource
+// identifier, not an endpoint this gateway serves, so its scheme belongs to the
+// provider. Entra's default Application ID URI is `api://<app-id>` (the README's
+// own Entra walkthrough names that form), and validating it as an https URL would
+// reject a working deployment — the exact over-correction this test exists to stop.
+func TestLoad_SSO_ResourceIdentifierSchemes(t *testing.T) {
+	for _, resource := range []string{
+		"https://supermemory-mcp.example.com/",
+		"api://11111111-1111-1111-1111-111111111111",
+		"urn:example:supermemory-mcp",
+	} {
+		t.Run(resource, func(t *testing.T) {
+			setSSOEnv(t)
+			t.Setenv("MCP_RESOURCE_URL", resource)
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("resource identifier %q must be accepted: %v", resource, err)
+			}
+			if cfg.Metadata.ResourceURL != resource {
+				t.Fatalf("ResourceURL = %q, want it published verbatim as %q", cfg.Metadata.ResourceURL, resource)
+			}
+		})
+	}
+}
+
+// TestLoad_UpstreamURLDefaultsOnlyInDev: the localhost default is a
+// local-development convenience — a dev run needs nothing but the master key —
+// and it must not extend to a real deployment. An unconditional default turns a
+// missing (or mistyped) SUPERMEMORY_BASE_URL from a startup failure into a server
+// that boots, warns once from the probe, and then fails every single tool call.
+func TestLoad_UpstreamURLDefaultsOnlyInDev(t *testing.T) {
+	t.Run("dev fills in localhost", func(t *testing.T) {
+		setRequiredEnv(t)
+		t.Setenv("SUPERMEMORY_BASE_URL", "")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("dev must not require the upstream URL: %v", err)
+		}
+		if cfg.Supermemory.BaseURL != localUpstreamURL {
+			t.Fatalf("BaseURL = %q, want the dev default %q", cfg.Supermemory.BaseURL, localUpstreamURL)
+		}
+	})
+
+	t.Run("any other env requires it", func(t *testing.T) {
+		setRequiredEnv(t)
+		t.Setenv("ENV", "prod")
+		t.Setenv("SUPERMEMORY_BASE_URL", "")
+
+		_, err := Load()
+		if err == nil {
+			t.Fatal("a deployment with no upstream URL must fail at startup, not at the first tool call")
+		}
+		for _, want := range []string{"SUPERMEMORY_BASE_URL", "prod"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("error should name %q, got %v", want, err)
+			}
+		}
+	})
+
+	t.Run("any other env accepts an explicit value", func(t *testing.T) {
+		setRequiredEnv(t)
+		t.Setenv("ENV", "prod")
+		t.Setenv("SUPERMEMORY_BASE_URL", "https://supermemory.internal:6767")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Supermemory.BaseURL != "https://supermemory.internal:6767" {
+			t.Fatalf("BaseURL = %q", cfg.Supermemory.BaseURL)
+		}
+	})
 }
 
 func TestLoad_HappyPathDefaults(t *testing.T) {
@@ -268,6 +348,33 @@ func TestLoad_SSO_Rejections(t *testing.T) {
 			name:    "missing resource metadata url",
 			setup:   func(t *testing.T) { t.Setenv("MCP_RESOURCE_METADATA_URL", "") },
 			wantSub: "MCP_RESOURCE_METADATA_URL is required",
+		},
+		{
+			// Published verbatim as the PRM `resource` and compared byte-for-byte
+			// at the authorization server, so a scheme-less value starts fine and
+			// then fails at the provider with nothing in this gateway's logs.
+			name:    "resource url is not absolute",
+			setup:   func(t *testing.T) { t.Setenv("MCP_RESOURCE_URL", "supermemory-mcp.example.com/") },
+			wantSub: "must be an absolute URI",
+		},
+		{
+			name:    "resource url with a fragment",
+			setup:   func(t *testing.T) { t.Setenv("MCP_RESOURCE_URL", "https://supermemory-mcp.example.com/#frag") },
+			wantSub: "must not contain a fragment",
+		},
+		{
+			// The gateway serves the metadata document at this URL's own path, so
+			// a value it cannot take a path from would publish discovery nowhere a
+			// client looks — and the failure would show up as an auth error with
+			// nothing in the logs about the cause.
+			name:    "resource metadata url is not a URL",
+			setup:   func(t *testing.T) { t.Setenv("MCP_RESOURCE_METADATA_URL", "supermemory-mcp.example.com/.well-known") },
+			wantSub: "must be an absolute https URL",
+		},
+		{
+			name:    "resource metadata url has no path",
+			setup:   func(t *testing.T) { t.Setenv("MCP_RESOURCE_METADATA_URL", "https://supermemory-mcp.example.com") },
+			wantSub: "must include the metadata path",
 		},
 		{
 			// Discovery could never resolve these, so catching them at startup

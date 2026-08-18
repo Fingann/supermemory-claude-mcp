@@ -140,9 +140,20 @@ const defaultHTTPTimeout = 15 * time.Second
 // clients) when MCP_SCOPES is unset.
 const defaultScope = "mcp.tools"
 
+// EnvDev is the ENV value that permits convenience defaults. It is the default
+// value of ENV itself, so a developer gets them without opting in and a
+// deployment loses them by setting ENV to anything else. Exported because it is
+// now load-bearing — ENV used to be a log label only.
+const EnvDev = "dev"
+
+// localUpstreamURL is the dev-only default for SUPERMEMORY_BASE_URL: the
+// supermemory-server default port on the same box (HTTP_ADDR defaults to one
+// above it, so the pair co-locates predictably).
+const localUpstreamURL = "http://localhost:6767"
+
 func Load() (Config, error) {
 	cfg := Config{
-		Env: env("ENV", "dev"),
+		Env: env("ENV", EnvDev),
 		Log: LogConfig{
 			Level:  env("LOG_LEVEL", "info"),
 			Format: env("LOG_FORMAT", "json"),
@@ -158,7 +169,8 @@ func Load() (Config, error) {
 			Scopes:  splitCSV(env("MCP_SCOPES", defaultScope)),
 		},
 		Supermemory: SupermemoryConfig{
-			BaseURL:     env("SUPERMEMORY_BASE_URL", "http://localhost:6767"),
+			// Deliberately no default here; it is applied below, under ENV=dev only.
+			BaseURL:     env("SUPERMEMORY_BASE_URL", ""),
 			APIKey:      env("SUPERMEMORY_API_KEY", ""),
 			HTTPTimeout: parseDuration(env("SUPERMEMORY_HTTP_TIMEOUT", ""), defaultHTTPTimeout),
 		},
@@ -187,6 +199,20 @@ func Load() (Config, error) {
 
 	if cfg.Supermemory.APIKey == "" {
 		return Config{}, errors.New("SUPERMEMORY_API_KEY is required")
+	}
+	// The upstream URL defaults ONLY in dev, where the point is that a local run
+	// needs nothing but the master key. Everywhere else an unset (or mistyped)
+	// variable has to fail here: with an unconditional localhost default, a
+	// production deployment missing it boots successfully, logs a single probe
+	// warning, and then fails every tool call — a silent runtime failure in place
+	// of a loud startup one, which is the opposite of how this loader treats
+	// AUTH_TOKENS, OIDC_ISSUER and the MCP_RESOURCE_* settings.
+	if cfg.Supermemory.BaseURL == "" {
+		if cfg.Env != EnvDev {
+			return Config{}, fmt.Errorf("SUPERMEMORY_BASE_URL is required when ENV is %q "+
+				"(it defaults to %s under ENV=dev only)", cfg.Env, localUpstreamURL)
+		}
+		cfg.Supermemory.BaseURL = localUpstreamURL
 	}
 
 	authMode, err := parseAuthMode(env("AUTH_MODE", string(AuthModeNone)))
@@ -302,6 +328,33 @@ func loadSSO(cfg *Config, mode AuthMode) error {
 	if err := validateAbsoluteURL("OIDC_ISSUER", cfg.OIDC.Issuer); err != nil {
 		return err
 	}
+	// The resource identifier is published verbatim as the PRM `resource` value
+	// and compared byte-for-byte by the authorization server against the resource
+	// indicator the client sends. A value missing its scheme still starts the
+	// gateway, then fails at the provider (AADSTS-class errors on Entra) with
+	// nothing in the gateway's own logs about the cause.
+	//
+	// Checked as a URI, not as an http(s) URL: unlike the metadata URL below —
+	// which this gateway actually SERVES over HTTP and so must be http(s) — a
+	// resource identifier only has to be an absolute URI (RFC 8707), and Entra's
+	// default Application ID URI form is `api://<app-id>`. Demanding https here
+	// would reject a perfectly valid deployment.
+	if err := validateResourceIdentifier("MCP_RESOURCE_URL", cfg.Metadata.ResourceURL); err != nil {
+		return err
+	}
+	// The metadata URL is not just advertised in the 401's WWW-Authenticate
+	// header — the gateway serves the document at that URL's own path (RFC 9728
+	// allows a suffixed form, `…/oauth-protected-resource/mcp`). An unparseable
+	// or path-less value would therefore mount the discovery document nowhere a
+	// client is going to look, and auth would fail at first contact with nothing
+	// in the logs to explain it.
+	if err := validateAbsoluteURL("MCP_RESOURCE_METADATA_URL", cfg.Metadata.ResourceMetadataURL); err != nil {
+		return err
+	}
+	if u, _ := url.Parse(cfg.Metadata.ResourceMetadataURL); u.Path == "" || u.Path == "/" {
+		return fmt.Errorf("MCP_RESOURCE_METADATA_URL %q: must include the metadata path "+
+			"(e.g. https://host/.well-known/oauth-protected-resource)", cfg.Metadata.ResourceMetadataURL)
+	}
 	if cfg.OIDC.UserIDClaim == "" {
 		return errors.New("OIDC_USER_ID_CLAIM must name a claim (default: sub)")
 	}
@@ -312,6 +365,28 @@ func loadSSO(cfg *Config, mode AuthMode) error {
 		// The issuer is its own authorization server in every deployment we
 		// expect; an operator with a split setup sets MCP_AUTHORIZATION_SERVERS.
 		cfg.Metadata.AuthorizationServers = []string{cfg.OIDC.Issuer}
+	}
+	return nil
+}
+
+// validateResourceIdentifier checks a value that is an OAuth resource
+// identifier rather than an endpoint: it must be an absolute URI with no
+// fragment (RFC 8707 §2), but its scheme is the provider's business — Entra
+// hands out `api://<app-id>` by default and an https origin only if you ask.
+// The check that matters is that a scheme is present at all, since a bare
+// `host/path` typo is indistinguishable from a working value until the
+// authorization server compares it and refuses.
+func validateResourceIdentifier(name, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("%s %q: not a valid URI: %w", name, raw, err)
+	}
+	if !u.IsAbs() {
+		return fmt.Errorf("%s %q: must be an absolute URI including its scheme "+
+			"(e.g. https://supermemory-mcp.host/ or api://<app-id>)", name, raw)
+	}
+	if u.Fragment != "" {
+		return fmt.Errorf("%s %q: must not contain a fragment", name, raw)
 	}
 	return nil
 }
