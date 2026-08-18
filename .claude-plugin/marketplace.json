@@ -1,0 +1,20 @@
+{
+  "name": "supermemory-mcp",
+  "description": "The Claude Code plugin that drives a supermemory-mcp gateway's memory hooks",
+  "owner": {
+    "name": "Sondre Fingann",
+    "email": "sondre.fingann@geodata.no"
+  },
+  "plugins": [
+    {
+      "name": "supermemory",
+      "description": "Persistent memory for Claude Code via a supermemory-mcp gateway: automatic per-turn capture, recall prompting, and no-prompt read-only access.",
+      "version": "0.1.0",
+      "source": "./plugin",
+      "author": {
+        "name": "Sondre Fingann",
+        "email": "sondre.fingann@geodata.no"
+      }
+    }
+  ]
+}

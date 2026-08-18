@@ -1,0 +1,15 @@
+{
+  "name": "supermemory",
+  "description": "Persistent memory for Claude Code via a supermemory-mcp gateway: automatic per-turn capture, recall prompting, and no-prompt read-only access.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Sondre Fingann",
+    "email": "sondre.fingann@geodata.no"
+  },
+  "keywords": [
+    "memory",
+    "supermemory",
+    "mcp",
+    "hooks"
+  ]
+}

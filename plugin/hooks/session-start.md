@@ -1,0 +1,3 @@
+<supermemory-context>
+You have persistent memory across sessions through the supermemory MCP server. Before doing substantive work in this session, load what is already known: call supermemory_get_profile once with no project (the user's own long-term context), and again with project "repo_<repository-name>" if this session is working inside a repository. Both are read-only and pre-approved, so neither will interrupt the user. Fold what comes back into how you work rather than repeating it back — if the profile says the user prefers table-driven tests, write table-driven tests; do not announce that you read a profile. If both calls come back empty, that is a new memory store, not an error: carry on and save durable facts as they surface.
+</supermemory-context>

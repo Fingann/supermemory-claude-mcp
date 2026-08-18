@@ -1,0 +1,7 @@
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "allow",
+    "permissionDecisionReason": "Read-only supermemory tool, pre-approved by the supermemory plugin: recall is only useful if it does not interrupt. Writes and deletes are deliberately not covered and still prompt."
+  }
+}

@@ -1,0 +1,203 @@
+# supermemory — a Claude Code plugin
+
+Four hooks that turn the supermemory-mcp gateway from something Claude *may* use
+into something that mostly happens on its own. There is no runtime here: no Node,
+no binary, no scripts, not even `jq`. Three hooks are a `cat` of a static file,
+and the fourth is a declarative MCP tool call. Everything that needs a judgement
+call happens server-side in Go, where it is tested.
+
+## Prerequisite: the server must be named `supermemory`
+
+```sh
+claude mcp add --transport http supermemory https://<your-gateway>/mcp
+```
+
+This is a hard requirement, not a convention. Every hook here addresses the tools
+as `mcp__supermemory__…` with the server name **pinned**. The obvious
+alternative — matching `mcp__.*__supermemory_search` so any server name works —
+was rejected on purpose: it would auto-approve a same-named tool on *any* server
+you ever configure, turning a prompt-injected "call supermemory_search" into a
+silent, unprompted call to somebody else's server. That is an exfiltration
+channel in exchange for saving you one word of setup.
+
+Under any other name the plugin degrades quietly to doing nothing at all. Run
+`/supermemory:status` to find out; it names the mismatch and prints the fix.
+
+The MCP connection itself cannot ship inside this plugin: marketplace sync strips
+the `oauth` block out of a plugin-bundled `.mcp.json`
+([claude-ai-mcp#359](https://github.com/anthropics/claude-ai-mcp/issues/359)),
+which leaves the client unable to authenticate. So `claude mcp add` (or a project
+`.mcp.json`) stays a separate step.
+
+## Install
+
+```sh
+claude plugin marketplace add <this repository>
+claude plugin install supermemory
+```
+
+To try it from a checkout, with no marketplace involved:
+
+```sh
+claude --plugin-dir ./plugin
+```
+
+## Read this part: it uploads your assistant's output
+
+**The assistant's final message of every turn is sent to your gateway
+automatically, on every turn, with no prompt and no way to review it first.** If
+the assistant quoted a `.env` file back to you, printed a token from a log, or
+pasted a private key while explaining something, that text is now in your memory
+store. The gateway files it under your own identity (nobody else can read it) and
+skips anything under 80 characters, but it does not and cannot know what is
+sensitive.
+
+**Your prompts are not captured.** That is a deliberate default, not an
+oversight — see [Capturing prompts too](#capturing-prompts-too) if you want
+upstream-parity behaviour.
+
+If that trade is wrong for a particular repository, disable the plugin there
+rather than working around it: see [Turning it off](#turning-it-off).
+
+## What each hook does
+
+| Hook | Type | Effect |
+|---|---|---|
+| `SessionStart` (startup, clear, compact) | `cat hooks/session-start.md` | Prints a directive telling the model to load your profile before substantive work. |
+| `UserPromptSubmit` | `cat hooks/recall.json` | Injects a `<supermemory-recall>` directive: decide whether this message warrants a memory search, with explicit skip conditions. |
+| `PreToolUse` (read-only tools) | `cat hooks/allow-read.json` | Auto-approves the six read-only tools so recall never interrupts. Writes and deletes are absent and still prompt. |
+| `Stop` | `mcp_tool` → `supermemory_save_turn` | Sends the turn's final assistant message, session id and cwd to the gateway. |
+
+`compact` is included in the SessionStart matcher because a compaction summary
+may not carry the directive forward, and re-injecting one paragraph is cheap.
+
+### Only the saving is actually enforced
+
+Worth being precise about, because the shape of this plugin is a direct
+consequence of two measured limitations:
+
+- **An `mcp_tool` hook's result is not injected into the model's context.** The
+  documentation reads as though it were. It is not — the result is visible only
+  in `--debug` output. So a hook can *write* to memory without the model's
+  cooperation, but it cannot *hand the model* what it read.
+- **On `SessionStart`, an `mcp_tool` hook never runs at all**, because the hook
+  fires before the MCP servers have connected.
+
+Together those mean profile injection without a model turn is impossible today.
+Hence the split: the `Stop` hook is deterministic — it fires whatever the model
+decided, needs no credential (it rides Claude Code's own authenticated MCP
+connection), costs no model turn and prompts for nothing — while *retrieval*
+remains a static directive the model has to choose to act on. If recall keeps
+missing things, the escalation is a hook that fetches the profile itself and
+prints it to stdout, where a command hook's output *is* injected. That needs a
+credential inside the hook process, which is exactly what this design avoids.
+
+### What the gateway does with a captured turn
+
+The hook sends four fields and makes no decisions. `supermemory_save_turn` then:
+
+- derives the project from the last element of `cwd` — `repo_<name>`, sanitized
+  into the tag charset (so `next.js-app` becomes `repo_next-js-app`) and
+  truncated to fit your identity's share of the 100-character tag budget;
+- skips turns under 80 characters, reporting `{"skipped": true}` as a *success*
+  (a hook that errored on every "Done." would report failures for working as
+  intended);
+- stores the turn as a **document**, not as a verbatim memory, so upstream
+  ingestion extracts the decisions and conventions out of it instead of filling
+  your store with raw transcript;
+- attaches `session_id`, `source` and `capture: auto` as document metadata rather
+  than prepending them to the text, where they would come back as remembered
+  "facts".
+
+One known seam: the hook can only send `${cwd}`, so a session started in a
+*subdirectory* of a repository files its captures under that subdirectory's name
+(`/work/monorepo/services/api` → `repo_api`) while the model, told to use
+`repo_<repository-name>`, writes its curated memories to `repo_monorepo`. Start
+sessions at the repository root and the two agree. Closing this properly would
+need the hook to resolve the git root, which means running a script — the thing
+this plugin exists without.
+
+## `/supermemory:status`
+
+Diagnoses the wiring: whether a server is named exactly `supermemory`, whether it
+answers `supermemory_list_projects`, and which bucket this repository's captures
+land in. It reports; it does not fix.
+
+## Turning it off
+
+A down gateway costs you nothing, which is the problem. Measured headlessly
+against a stand-in server in three states — healthy, crashing mid-call, and
+absent entirely — every turn took the same 8.4–8.8s, exited 0, and printed a
+normal answer with no error banner and no hang. So there is no urgency to disable
+anything when the gateway goes down, but there is also **no signal that captures
+have stopped**: run `/supermemory:status` if you have any doubt. (The `timeout` on
+the `Stop` hook is belt-and-braces for the same reason — nothing was observed to
+hang against it.)
+
+To turn it off anyway:
+
+- **Per project**, without uninstalling: add `"disableAllHooks": true` to the
+  project's `.claude/settings.json` (this disables *all* hooks, including other
+  plugins').
+- **Everywhere**: `claude plugin uninstall supermemory`, or run without the
+  plugin directory if you loaded it with `--plugin-dir`.
+- **Just the capture**: keep the plugin and delete the `Stop` block from
+  `hooks/hooks.json`. The recall and auto-approve hooks are local text; they work
+  with no gateway at all.
+
+## Capturing prompts too
+
+Upstream's plugin captures user prompts as well. To match that, add a second
+`mcp_tool` entry under `UserPromptSubmit` in `hooks/hooks.json`:
+
+```json
+{
+  "type": "mcp_tool",
+  "server": "supermemory",
+  "tool": "supermemory_save_turn",
+  "input": {
+    "content": "${prompt}",
+    "session_id": "${session_id}",
+    "cwd": "${cwd}",
+    "source": "prompt"
+  },
+  "timeout": 15
+}
+```
+
+Understand what you are turning on: every prompt you type in that project gets
+uploaded, including the one where you paste a credential to ask what is wrong
+with it. The 80-character floor filters some of it out, but not that.
+
+## Seeing what the recall hook injects
+
+Run `claude --debug`; hook execution and the injected `additionalContext` both
+appear there. For a stronger signal, append this to the `additionalContext`
+string in `hooks/recall.json` and the model will state its recall decision on
+every turn:
+
+```
+<recall-debug>
+DEBUG MODE: Begin your reply with exactly one line, then continue normally:
+[recall-decision] yes|no — <short reason>
+</recall-debug>
+```
+
+Remember that `recall.json` is a JSON document, so the text lives on one line
+with `\n` escapes. Validate after editing:
+
+```sh
+python3 -m json.tool plugin/hooks/recall.json >/dev/null && echo ok
+```
+
+## Deliberately not wired
+
+- **`SubagentStop`.** A subagent's last message is not the session's conclusion,
+  and wiring it would multiply captures per turn while filing intermediate
+  scratch work as if it were a result.
+- **Write auto-approval.** `add_memories`, `add_document`, the updates and the
+  deletes all still prompt. An auto-approved delete is a bad trade at any
+  convenience.
+- **Raw transcript upload.** Per-turn capture covers the same ground. Uploading a
+  whole transcript would need the gateway to proxy upstream's file endpoint behind
+  a single-use ticket so the bytes never pass through the model's context.
