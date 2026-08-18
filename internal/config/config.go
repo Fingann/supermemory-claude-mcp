@@ -21,8 +21,14 @@ type Config struct {
 	MCP         MCPConfig
 	Supermemory SupermemoryConfig
 	Auth        AuthConfig
+	// ScopeMode selects tag enforcement (SCOPE_MODE): scope.ModePassthrough
+	// (default) sends supplied project names upstream verbatim;
+	// scope.ModeEnforced namespaces them under the caller's identity and
+	// requires authentication.
+	ScopeMode scope.Mode
 	// SharedTags is the validated cross-user allowlist (design doc §7).
 	// Changing it is a deploy — the right friction for a security boundary.
+	// Enforced mode only.
 	SharedTags []scope.SharedTag
 }
 
@@ -56,11 +62,29 @@ type SupermemoryConfig struct {
 	HTTPTimeout time.Duration
 }
 
-// AuthConfig holds the static dev token map. Entra replaces this whole block
-// later; nothing else depends on its shape.
+// AuthMode selects how (or whether) inbound callers are authenticated.
+type AuthMode string
+
+// The inbound authentication modes (AUTH_MODE).
+const (
+	// AuthModeNone serves /mcp unauthenticated — the default, for running as a
+	// plain single-tenant supermemory agent on a trusted network.
+	AuthModeNone AuthMode = "none"
+	// AuthModeAPI is the static AUTH_TOKENS bearer-token verifier.
+	AuthModeAPI AuthMode = "api"
+	// AuthModeSSO is the reserved slot for Entra ID; Load rejects it until the
+	// OIDC verifier lands (README "Deferred").
+	AuthModeSSO AuthMode = "sso"
+)
+
+// AuthConfig holds the inbound authentication settings. Entra replaces this
+// whole block later; nothing else depends on its shape.
 type AuthConfig struct {
+	// Mode is the verifier to install in front of /mcp.
+	Mode AuthMode
 	// TokenToUser maps a bearer token to the user ID it authenticates.
 	// Multiple tokens may map to the same user; a token may not map to two.
+	// Populated only under AuthModeAPI.
 	TokenToUser map[string]string
 }
 
@@ -95,19 +119,78 @@ func Load() (Config, error) {
 		return Config{}, errors.New("SUPERMEMORY_API_KEY is required")
 	}
 
-	tokens, err := parseAuthTokens(env("AUTH_TOKENS", ""))
+	authMode, err := parseAuthMode(env("AUTH_MODE", string(AuthModeNone)))
 	if err != nil {
 		return Config{}, err
 	}
-	cfg.Auth.TokenToUser = tokens
+	scopeMode, err := parseScopeMode(env("SCOPE_MODE", string(scope.ModePassthrough)))
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Auth.Mode, cfg.ScopeMode = authMode, scopeMode
 
-	shared, err := parseSharedTags(env("SHARED_TAGS", ""))
+	// Per-user isolation needs a user: there is deliberately no DEFAULT_USER_ID
+	// that would let everyone share one identity's namespace.
+	if scopeMode == scope.ModeEnforced && authMode == AuthModeNone {
+		return Config{}, errors.New(`SCOPE_MODE "enforced" requires authentication: set AUTH_MODE=api`)
+	}
+
+	// AUTH_TOKENS is parsed whenever the static verifier is in use, regardless
+	// of SCOPE_MODE: api+passthrough still audits real, verified users.
+	rawTokens := env("AUTH_TOKENS", "")
+	if authMode == AuthModeAPI {
+		tokens, tokErr := parseAuthTokens(rawTokens)
+		if tokErr != nil {
+			return Config{}, tokErr
+		}
+		cfg.Auth.TokenToUser = tokens
+	} else if rawTokens != "" {
+		// Fail loud rather than quietly serving an open port with credentials
+		// sitting unused in the environment — the shape a pre-AUTH_MODE
+		// deployment takes if it upgrades without touching its config.
+		return Config{}, errors.New(`AUTH_TOKENS is set but AUTH_MODE is "none": ` +
+			`to keep this deployment's previous behavior set AUTH_MODE=api AND SCOPE_MODE=enforced; ` +
+			`to run open, unset AUTH_TOKENS — refusing to start an unauthenticated server with credentials configured`)
+	}
+
+	rawShared := env("SHARED_TAGS", "")
+	if scopeMode == scope.ModePassthrough && rawShared != "" {
+		// Aliases only mean something to the enforced resolver; honoring the
+		// list here would silently do nothing.
+		return Config{}, errors.New(`SHARED_TAGS is set but SCOPE_MODE is "passthrough": ` +
+			`set SCOPE_MODE=enforced or unset SHARED_TAGS`)
+	}
+	shared, err := parseSharedTags(rawShared)
 	if err != nil {
 		return Config{}, err
 	}
 	cfg.SharedTags = shared
 
 	return cfg, nil
+}
+
+// parseAuthMode validates AUTH_MODE. "sso" is a recognized-but-unbuilt value
+// on purpose: a deployment that sets it gets a clear error instead of silently
+// running unauthenticated.
+func parseAuthMode(raw string) (AuthMode, error) {
+	switch AuthMode(raw) {
+	case AuthModeNone, AuthModeAPI:
+		return AuthMode(raw), nil
+	case AuthModeSSO:
+		return "", errors.New(`AUTH_MODE "sso" is not implemented yet (reserved for Entra ID; use "api" or "none")`)
+	default:
+		return "", fmt.Errorf(`AUTH_MODE %q: must be "none", "api", or "sso"`, raw)
+	}
+}
+
+// parseScopeMode validates SCOPE_MODE.
+func parseScopeMode(raw string) (scope.Mode, error) {
+	switch scope.Mode(raw) {
+	case scope.ModePassthrough, scope.ModeEnforced:
+		return scope.Mode(raw), nil
+	default:
+		return "", fmt.Errorf(`SCOPE_MODE %q: must be "passthrough" or "enforced"`, raw)
+	}
 }
 
 // parseAuthTokens parses AUTH_TOKENS ("userid=token,userid=token") into a

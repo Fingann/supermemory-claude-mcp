@@ -27,6 +27,20 @@ var (
 	ErrSharedReadDenied = errors.New("no read access to shared tag")
 )
 
+// Mode selects how a supplied project name becomes an upstream container tag.
+// It is spelled exactly once in the codebase and carried by value from config
+// (SCOPE_MODE) through tools.Deps into the Scope constructors, so the mode can
+// never be represented two subtly different ways.
+type Mode string
+
+// The tag-resolution modes. ModeEnforced is the isolation contract this
+// package was built for; ModePassthrough addresses upstream tags verbatim and
+// is only reachable when the operator sets SCOPE_MODE=passthrough.
+const (
+	ModeEnforced    Mode = "enforced"
+	ModePassthrough Mode = "passthrough"
+)
+
 // Permission is the access class a Resolve call needs on the resolved tag:
 // Read for search/list/profile/get, Write for add/update/delete.
 type Permission uint8

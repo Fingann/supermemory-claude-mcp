@@ -2,17 +2,34 @@ package config
 
 import (
 	"strings"
+	"supermemory-mcp/internal/scope"
 	"testing"
 	"time"
 )
 
-func setRequiredEnv(t *testing.T) {
+// setUpstreamEnv sets only the two unconditionally required vars and clears
+// everything mode-related, so a test starts from the shipped defaults
+// (AUTH_MODE=none, SCOPE_MODE=passthrough) regardless of the developer's shell.
+func setUpstreamEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("SUPERMEMORY_BASE_URL", "http://localhost:6767")
 	t.Setenv("SUPERMEMORY_API_KEY", "master-key")
-	t.Setenv("AUTH_TOKENS", "sondre=devtoken,alice=alicetoken")
+	t.Setenv("AUTH_MODE", "")
+	t.Setenv("SCOPE_MODE", "")
+	t.Setenv("AUTH_TOKENS", "")
 	t.Setenv("SHARED_TAGS", "")
 	t.Setenv("SUPERMEMORY_HTTP_TIMEOUT", "")
+}
+
+// setRequiredEnv is setUpstreamEnv plus a working static-token setup. It must
+// set AUTH_MODE=api: with tokens configured under the default AUTH_MODE=none,
+// Load refuses to start (the fail-loud rule), so every test built on this
+// helper would fail for the wrong reason.
+func setRequiredEnv(t *testing.T) {
+	t.Helper()
+	setUpstreamEnv(t)
+	t.Setenv("AUTH_MODE", "api")
+	t.Setenv("AUTH_TOKENS", "sondre=devtoken,alice=alicetoken")
 }
 
 func TestLoad_HappyPathDefaults(t *testing.T) {
@@ -36,6 +53,85 @@ func TestLoad_HappyPathDefaults(t *testing.T) {
 	}
 	if len(cfg.SharedTags) != 0 {
 		t.Fatalf("expected no shared tags, got %v", cfg.SharedTags)
+	}
+}
+
+// TestLoad_Modes_Defaults pins the shipped default: with nothing but the
+// upstream target configured, the gateway is a plain supermemory agent — no
+// auth, no tag enforcement.
+func TestLoad_Modes_Defaults(t *testing.T) {
+	setUpstreamEnv(t)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Auth.Mode != AuthModeNone {
+		t.Fatalf("expected AUTH_MODE default none, got %q", cfg.Auth.Mode)
+	}
+	if cfg.ScopeMode != scope.ModePassthrough {
+		t.Fatalf("expected SCOPE_MODE default passthrough, got %q", cfg.ScopeMode)
+	}
+	if cfg.Auth.TokenToUser != nil {
+		t.Fatalf("no tokens must be parsed under AUTH_MODE=none, got %v", cfg.Auth.TokenToUser)
+	}
+}
+
+// TestLoad_Modes_Matrix covers every rejected mode combination plus the three
+// valid ones. The rejections are the security-relevant half: a misconfigured
+// gateway must refuse to boot rather than run open.
+func TestLoad_Modes_Matrix(t *testing.T) {
+	tests := []struct {
+		name      string
+		authMode  string
+		scopeMode string
+		tokens    string
+		shared    string
+		wantSub   string // "" = must load
+	}{
+		{name: "defaults", wantSub: ""},
+		{name: "api and enforced", authMode: "api", scopeMode: "enforced", tokens: "sondre=tok"},
+		{name: "api and passthrough", authMode: "api", scopeMode: "passthrough", tokens: "sondre=tok"},
+		{name: "bad auth mode", authMode: "basic", wantSub: `AUTH_MODE "basic": must be`},
+		{name: "sso reserved", authMode: "sso", wantSub: "not implemented yet"},
+		{name: "bad scope mode", scopeMode: "strict", wantSub: `SCOPE_MODE "strict": must be`},
+		{name: "enforced without auth", scopeMode: "enforced", wantSub: "requires authentication"},
+		{name: "api without tokens", authMode: "api", wantSub: "AUTH_TOKENS is required"},
+		{name: "tokens without api", tokens: "sondre=tok", wantSub: "AUTH_TOKENS is set but AUTH_MODE"},
+		{
+			name:   "tokens with enforced but no auth mode",
+			tokens: "sondre=tok", scopeMode: "enforced",
+			wantSub: "requires authentication", // the missing verifier is reported first
+		},
+		{
+			name:    "shared tags under passthrough",
+			shared:  `[{"alias":"a","tag":"team:x","read":"all"}]`,
+			wantSub: "SHARED_TAGS is set but SCOPE_MODE",
+		},
+		// A whitespace-only value is an unset value everywhere else in this
+		// loader (env trims); the presence checks must not diverge from that.
+		{name: "whitespace tokens are unset", tokens: "   ", wantSub: ""},
+		{name: "whitespace shared tags are unset", shared: "  ", wantSub: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setUpstreamEnv(t)
+			t.Setenv("AUTH_MODE", tt.authMode)
+			t.Setenv("SCOPE_MODE", tt.scopeMode)
+			t.Setenv("AUTH_TOKENS", tt.tokens)
+			t.Setenv("SHARED_TAGS", tt.shared)
+
+			_, err := Load()
+			if tt.wantSub == "" {
+				if err != nil {
+					t.Fatalf("expected a valid configuration, got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantSub) {
+				t.Fatalf("expected error containing %q, got %v", tt.wantSub, err)
+			}
+		})
 	}
 }
 
@@ -111,6 +207,7 @@ func TestLoad_AuthTokens_MultipleTokensPerUserAllowed(t *testing.T) {
 
 func TestLoad_SharedTags_Parsed(t *testing.T) {
 	setRequiredEnv(t)
+	t.Setenv("SCOPE_MODE", "enforced")
 	t.Setenv("SHARED_TAGS", `[
 		{"alias":"platform-shared","tag":"platform:shared","read":"all","write":["sondre"]},
 		{"alias":"team-runbooks","tag":"team:runbooks","read":["sondre","alice"],"write":"none"}
@@ -153,6 +250,7 @@ func TestLoad_SharedTags_ErrorsCiteIndexAndField(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			setRequiredEnv(t)
+			t.Setenv("SCOPE_MODE", "enforced")
 			t.Setenv("SHARED_TAGS", tt.value)
 			_, err := Load()
 			if err == nil {
