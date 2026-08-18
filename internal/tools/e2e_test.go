@@ -115,6 +115,11 @@ func (f *fakeSM) handler() http.HandlerFunc {
 			w.WriteHeader(http.StatusNotFound)
 			writeJSON(w, map[string]any{"error": "memory not found"})
 
+		case r.Method == http.MethodPost && r.URL.Path == "/v4/profile":
+			// Echo the tag back as a static fact: it makes the resolved tag
+			// assertable from the tool's own output.
+			writeJSON(w, map[string]any{"profile": map[string]any{"static": []string{"tag is " + str("containerTag")}}})
+
 		case r.Method == http.MethodPost && r.URL.Path == "/v3/documents":
 			id := f.id("doc")
 			f.docs[id] = fakeDoc{id: id, tags: []string{str("containerTag")}, content: str("content")}
@@ -176,7 +181,24 @@ type e2e struct {
 	currentUser string
 }
 
+// e2eOpts configures the harness. The zero value is the original setup:
+// enforced scoping with TokenInfo injected, which is what every pre-existing
+// scenario expects.
+type e2eOpts struct {
+	// Mode selects tag enforcement; zero value enforces.
+	Mode scope.Mode
+	// Anonymous drops the TokenInfo middleware, reproducing AUTH_MODE=none
+	// where handlers see no verified caller at all.
+	Anonymous bool
+}
+
+// newE2E is the enforced, authenticated harness.
 func newE2E(t *testing.T) *e2e {
+	t.Helper()
+	return newE2EWith(t, e2eOpts{})
+}
+
+func newE2EWith(t *testing.T, opts e2eOpts) *e2e {
 	t.Helper()
 	fake := newFakeSM()
 	ts := httptest.NewServer(fake.handler())
@@ -194,18 +216,20 @@ func newE2E(t *testing.T) *e2e {
 	}}
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "supermemory-mcp", Version: "test"}, nil)
-	Register(server, Deps{Upstream: factory, Shared: shared})
+	Register(server, Deps{Upstream: factory, Shared: shared, Mode: opts.Mode})
 
 	h := &e2e{fake: fake}
-	// Inject TokenInfo the way auth.RequireBearerToken would in production.
-	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
-		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			if r, ok := req.(*mcp.CallToolRequest); ok {
-				r.Extra = &mcp.RequestExtra{TokenInfo: &sdkauth.TokenInfo{UserID: h.currentUser}}
+	if !opts.Anonymous {
+		// Inject TokenInfo the way auth.RequireBearerToken would in production.
+		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				if r, ok := req.(*mcp.CallToolRequest); ok {
+					r.Extra = &mcp.RequestExtra{TokenInfo: &sdkauth.TokenInfo{UserID: h.currentUser}}
+				}
+				return next(ctx, method, req)
 			}
-			return next(ctx, method, req)
-		}
-	})
+		})
+	}
 
 	ctx := context.Background()
 	clientT, serverT := mcp.NewInMemoryTransports()
@@ -381,40 +405,46 @@ func TestE2E_ByIDDeleteOfForeignDocument(t *testing.T) {
 }
 
 // TestE2E_ListToolsSchemas: every tool is exposed with input+output schemas,
-// namespaced, and annotated read-only where expected.
+// namespaced, and annotated read-only where expected — identically in both
+// scoping modes. The tool surface is mode-independent by design: passthrough
+// changes what a project means, never which tools exist or what they accept.
 func TestE2E_ListToolsSchemas(t *testing.T) {
-	h := newE2E(t)
-	listed, err := h.cs.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("list tools: %v", err)
-	}
-	if len(listed.Tools) != 10 {
-		t.Fatalf("expected 10 tools, got %d", len(listed.Tools))
-	}
-	readOnly := map[string]bool{
-		"supermemory_search":         true,
-		"supermemory_list_memories":  true,
-		"supermemory_get_profile":    true,
-		"supermemory_list_documents": true,
-		"supermemory_get_document":   true,
-	}
-	for _, tool := range listed.Tools {
-		if !strings.HasPrefix(tool.Name, "supermemory_") {
-			t.Fatalf("tool %q is not namespaced", tool.Name)
-		}
-		if tool.InputSchema == nil || tool.OutputSchema == nil {
-			t.Fatalf("tool %q missing schema (in=%v out=%v)", tool.Name, tool.InputSchema, tool.OutputSchema)
-		}
-		isRO := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
-		if isRO != readOnly[tool.Name] {
-			t.Fatalf("tool %q read-only annotation = %v, want %v", tool.Name, isRO, readOnly[tool.Name])
-		}
-		// The tag vocabulary the LLM sees is "project"; containerTag must
-		// never surface in a schema.
-		raw, _ := json.Marshal(tool.InputSchema)
-		if strings.Contains(string(raw), "containerTag") {
-			t.Fatalf("tool %q leaks containerTag in its input schema: %s", tool.Name, raw)
-		}
+	for _, mode := range []scope.Mode{scope.ModeEnforced, scope.ModePassthrough} {
+		t.Run(string(mode), func(t *testing.T) {
+			h := newE2EWith(t, e2eOpts{Mode: mode})
+			listed, err := h.cs.ListTools(context.Background(), nil)
+			if err != nil {
+				t.Fatalf("list tools: %v", err)
+			}
+			if len(listed.Tools) != 10 {
+				t.Fatalf("expected 10 tools, got %d", len(listed.Tools))
+			}
+			readOnly := map[string]bool{
+				"supermemory_search":         true,
+				"supermemory_list_memories":  true,
+				"supermemory_get_profile":    true,
+				"supermemory_list_documents": true,
+				"supermemory_get_document":   true,
+			}
+			for _, tool := range listed.Tools {
+				if !strings.HasPrefix(tool.Name, "supermemory_") {
+					t.Fatalf("tool %q is not namespaced", tool.Name)
+				}
+				if tool.InputSchema == nil || tool.OutputSchema == nil {
+					t.Fatalf("tool %q missing schema (in=%v out=%v)", tool.Name, tool.InputSchema, tool.OutputSchema)
+				}
+				isRO := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+				if isRO != readOnly[tool.Name] {
+					t.Fatalf("tool %q read-only annotation = %v, want %v", tool.Name, isRO, readOnly[tool.Name])
+				}
+				// The tag vocabulary the LLM sees is "project"; containerTag must
+				// never surface in a schema.
+				raw, _ := json.Marshal(tool.InputSchema)
+				if strings.Contains(string(raw), "containerTag") {
+					t.Fatalf("tool %q leaks containerTag in its input schema: %s", tool.Name, raw)
+				}
+			}
+		})
 	}
 }
 
@@ -441,4 +471,135 @@ func TestE2E_MemoryLifecycle(t *testing.T) {
 	var del scoped.DeleteMemoryResult
 	h.ok(t, "sondre", "supermemory_delete_memory", map[string]any{"id": added.Memories[0].ID}, &del)
 	_ = del // the fake does not implement DELETE /v4/memories semantics beyond 404
+}
+
+// ---- passthrough scenarios (SCOPE_MODE=passthrough) ----------------------
+
+// TestE2E_Passthrough_Unauthenticated is the default deployment: no auth, no
+// enforcement. Tools must work with no verified caller at all, and the project
+// must reach upstream verbatim — including a tag shaped like enforced mode's
+// own output, which is the point of passthrough.
+func TestE2E_Passthrough_Unauthenticated(t *testing.T) {
+	h := newE2EWith(t, e2eOpts{Mode: scope.ModePassthrough, Anonymous: true})
+
+	h.ok(t, "", "supermemory_add_memories", map[string]any{
+		"project":  "user:alice:repo_a",
+		"memories": []map[string]any{{"content": "shared plan"}},
+	}, &scoped.AddMemoriesResult{})
+	if len(h.fake.memories) != 1 || h.fake.memories[0].tag != "user:alice:repo_a" {
+		t.Fatalf("project must reach upstream verbatim, stored: %+v", h.fake.memories)
+	}
+
+	var found scoped.SearchResult
+	h.ok(t, "", "supermemory_search", map[string]any{"project": "user:alice:repo_a", "query": "shared"}, &found)
+	if found.Total != 1 {
+		t.Fatalf("search under the same verbatim tag must find it, got %+v", found)
+	}
+
+	// No project at all lands in the shared "default" space, never a blank tag.
+	h.ok(t, "", "supermemory_add_memories", map[string]any{
+		"memories": []map[string]any{{"content": "unfiled note"}},
+	}, &scoped.AddMemoriesResult{})
+	if h.fake.memories[1].tag != "default" {
+		t.Fatalf("an omitted project must resolve to %q, got %q", "default", h.fake.memories[1].tag)
+	}
+
+	// get_profile is the read that would surface a missing identity first.
+	var profile scoped.Profile
+	h.ok(t, "", "supermemory_get_profile", map[string]any{}, &profile)
+	if len(profile.Static) != 1 || profile.Static[0] != "tag is default" {
+		t.Fatalf("profile must be served unauthenticated under the default tag, got %+v", profile)
+	}
+}
+
+// TestE2E_Passthrough_TooLongProjectRejected: passthrough is permissive, not
+// unvalidated, and the guidance names the passthrough charset.
+func TestE2E_Passthrough_TooLongProjectRejected(t *testing.T) {
+	h := newE2EWith(t, e2eOpts{Mode: scope.ModePassthrough, Anonymous: true})
+	before := h.fake.requests
+	h.fail(t, "", "supermemory_search", map[string]any{
+		"project": strings.Repeat("a", 101), "query": "x",
+	}, "1-100 characters")
+	if h.fake.requests != before {
+		t.Fatal("upstream must not be called for an invalid project")
+	}
+}
+
+// TestE2E_Passthrough_AuthenticatedUsersShareTags is the exact inverse of
+// TestE2E_CrossTenantIsolation: with AUTH_MODE=api and SCOPE_MODE=passthrough,
+// callers are identified (and audited) but not isolated. This is the
+// combination the README's upgrade note warns about, pinned as behavior.
+func TestE2E_Passthrough_AuthenticatedUsersShareTags(t *testing.T) {
+	h := newE2EWith(t, e2eOpts{Mode: scope.ModePassthrough})
+
+	h.ok(t, "alice", "supermemory_add_memories", map[string]any{
+		"project":  "repo_a",
+		"memories": []map[string]any{{"content": "alice's plan"}},
+	}, &scoped.AddMemoriesResult{})
+
+	var his scoped.SearchResult
+	h.ok(t, "sondre", "supermemory_search", map[string]any{"project": "repo_a", "query": "plan"}, &his)
+	if his.Total != 1 {
+		t.Fatalf("passthrough gives every caller the same tag space, got %+v", his)
+	}
+}
+
+// TestE2E_Passthrough_ListShowsEverything: against the same filter-ignoring
+// upstream that enforced mode defends against, passthrough deliberately shows
+// every document — other callers' and untagged alike — plus upstream's total.
+func TestE2E_Passthrough_ListShowsEverything(t *testing.T) {
+	h := newE2EWith(t, e2eOpts{Mode: scope.ModePassthrough})
+	for _, u := range []string{"sondre", "alice"} {
+		h.ok(t, u, "supermemory_add_document", map[string]any{
+			"project": "user:" + u + ":notes", "content": "doc of " + u,
+		}, &scoped.AddDocumentResult{})
+	}
+	// An untagged document, which enforced mode drops as fail-closed.
+	h.fake.docs["d-untagged"] = fakeDoc{id: "d-untagged", content: "ghost"}
+
+	var list scoped.DocumentList
+	h.ok(t, "sondre", "supermemory_list_documents", map[string]any{"project": "user:sondre:notes"}, &list)
+	if list.Count != 3 || len(list.Documents) != 3 {
+		t.Fatalf("expected both callers' documents plus the untagged one, got %+v", list)
+	}
+	if list.Total == nil || *list.Total != 3 {
+		t.Fatalf("upstream total must be forwarded in passthrough, got %v", list.Total)
+	}
+	seen := map[string]bool{}
+	for _, d := range list.Documents {
+		for _, tag := range d.Tags {
+			seen[tag] = true
+		}
+	}
+	if !seen["user:alice:notes"] {
+		t.Fatalf("another caller's tag must be visible and unrewritten, got %v", seen)
+	}
+}
+
+// TestE2E_Passthrough_DeleteIsASingleRequest: no ownership to establish means
+// no pre-fetch GET — the delete costs exactly one upstream round trip.
+func TestE2E_Passthrough_DeleteIsASingleRequest(t *testing.T) {
+	h := newE2EWith(t, e2eOpts{Mode: scope.ModePassthrough, Anonymous: true})
+	var added scoped.AddDocumentResult
+	h.ok(t, "", "supermemory_add_document", map[string]any{"project": "notes", "content": "doomed"}, &added)
+
+	before := h.fake.requests
+	var del scoped.DeleteDocumentResult
+	h.ok(t, "", "supermemory_delete_document", map[string]any{"id": added.ID}, &del)
+	if !del.Deleted {
+		t.Fatalf("delete failed: %+v", del)
+	}
+	if got := h.fake.requests - before; got != 1 {
+		t.Fatalf("expected exactly 1 upstream request (DELETE only), got %d", got)
+	}
+	if _, exists := h.fake.docs[added.ID]; exists {
+		t.Fatal("the document must be gone")
+	}
+}
+
+// TestE2E_Enforced_StillRejectsAnonymous: the not-authenticated guard moved
+// onto the enforced path; it must still be there.
+func TestE2E_Enforced_StillRejectsAnonymous(t *testing.T) {
+	h := newE2EWith(t, e2eOpts{Anonymous: true})
+	h.fail(t, "", "supermemory_search", map[string]any{"query": "x"}, "not authenticated")
 }

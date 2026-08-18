@@ -31,20 +31,35 @@ func do[Out any](
 	defer func() { logToolCall(tool, user, retErr, time.Since(start)) }()
 
 	var zero Out
+	sc, err := d.scopeFor(user)
+	if err != nil {
+		return nil, zero, err
+	}
+	payload, err := fn(d.Upstream.For(sc))
+	if err != nil {
+		return nil, zero, d.mapError(err)
+	}
+	return nil, *payload, nil
+}
+
+// scopeFor builds the caller's tag-resolution context. Passthrough needs no
+// identity — under AUTH_MODE=none there is none, and an authenticated user is
+// audit metadata only — so the not-authenticated rejection lives on the
+// enforced path, where a missing user really does mean nothing can be scoped.
+func (d Deps) scopeFor(user string) (scope.Scope, error) {
+	if d.Mode == scope.ModePassthrough {
+		return scope.NewPassthrough(user), nil
+	}
 	if user == "" {
-		return nil, zero, errors.New("not authenticated: no token info on request")
+		return scope.Scope{}, errors.New("not authenticated: no token info on request")
 	}
 	sc, err := scope.New(user, d.Shared)
 	if err != nil {
 		// A verified identity that fails scope validation is a deployment bug
 		// (the config loader validates AUTH_TOKENS the same way).
-		return nil, zero, fmt.Errorf("authenticated user cannot be scoped: %w", err)
+		return scope.Scope{}, fmt.Errorf("authenticated user cannot be scoped: %w", err)
 	}
-	payload, err := fn(d.Upstream.For(sc))
-	if err != nil {
-		return nil, zero, mapError(err)
-	}
-	return nil, *payload, nil
+	return sc, nil
 }
 
 // toolName returns the invoked tool's name, or "" if unavailable.
@@ -84,10 +99,15 @@ func logToolCall(tool, user string, err error, dur time.Duration) {
 
 // mapError turns scoped-layer failures into messages the LLM can act on.
 // Sentinel checks go through errors.Is/As so wrapping context is preserved.
-func mapError(err error) error {
+// It hangs off Deps because the accepted project charset — the one piece of
+// guidance the LLM will act on literally — differs between the modes.
+func (d Deps) mapError(err error) error {
 	var ue *scoped.UpstreamError
 	switch {
 	case errors.Is(err, scope.ErrInvalidTag):
+		if d.Mode == scope.ModePassthrough {
+			return fmt.Errorf("%v — a project name is 1-100 characters of letters, digits, ':', '.', '_' or '-'; omit project entirely for the default space", err)
+		}
 		return fmt.Errorf("%v — a project name is 1-60 characters of letters, digits, '_' or '-' (':' is not allowed); omit project entirely for your default space", err)
 	case errors.Is(err, scope.ErrSharedWriteDenied):
 		return fmt.Errorf("%v — you have read-only access to this shared project; write to one of your own projects instead", err)

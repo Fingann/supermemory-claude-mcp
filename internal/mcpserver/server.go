@@ -21,7 +21,7 @@ func NewHandler(cfg config.Config) (http.Handler, error) {
 		Name:    cfg.MCP.Name,
 		Version: cfg.MCP.Version,
 	}, &mcp.ServerOptions{
-		Instructions: tools.ServerInstructions,
+		Instructions: tools.ServerInstructions(cfg.ScopeMode),
 		Logger:       slog.Default(),
 	})
 

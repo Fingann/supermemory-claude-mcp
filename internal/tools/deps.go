@@ -12,11 +12,16 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Deps are the collaborators the tools need: the scoped-client factory and
-// the shared-tag allowlist used to build each caller's scope.
+// Deps are the collaborators the tools need: the scoped-client factory, the
+// shared-tag allowlist used to build each caller's scope, and the scoping mode
+// that decides which kind of scope gets built.
 type Deps struct {
 	Upstream *scoped.Factory
 	Shared   []scope.SharedTag
+	// Mode selects tag enforcement. The zero value enforces: passthrough is
+	// only ever entered by an explicit scope.ModePassthrough, never by a field
+	// someone forgot to set.
+	Mode scope.Mode
 }
 
 // Register wires all supermemory tools onto s.
