@@ -24,7 +24,9 @@ Then `/mcp` → **Authenticate**. A browser window opens once; Claude Code
 refreshes the token by itself from then on. The `--client-id` and
 `--callback-port` are the shared public client registration's values, not
 per-user secrets — the callback port is fixed by that registration's redirect
-URI, so it cannot be changed locally.
+URI, so it cannot be changed locally. They are the same values the existing
+`driftlock-mcp` server is already connected with, which is
+also the host-naming precedent to follow.
 
 Discovery does the rest: the gateway answers an unauthenticated request with
 `WWW-Authenticate: Bearer resource_metadata=...`, Claude Code reads
