@@ -17,7 +17,10 @@ const maxDescriptionLen = 500
 
 // repoPrefix is the steering-text convention for repository buckets
 // (repo_<reponame>). Reserving it for aliases keeps an operator from creating
-// a shared bucket that shadows every user's private repo bucket.
+// a shared bucket that shadows every user's private repo bucket — which also
+// makes RepoProject's derived names safe to hand straight to Resolve: they can
+// never take the shared-alias branch, so a derived project always resolves into
+// the caller's own namespace.
 const repoPrefix = "repo_"
 
 // SharedTag is one entry of the deploy-time shared-tag allowlist (design doc

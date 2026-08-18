@@ -10,8 +10,8 @@ import (
 
 // AddDocument queues a document for ingestion under the resolved tag. The
 // deprecated plural containerTags field is never set.
-func (c *Client) AddDocument(ctx context.Context, project, content, customID string) (*AddDocumentResult, error) {
-	if content == "" {
+func (c *Client) AddDocument(ctx context.Context, project string, doc NewDocument) (*AddDocumentResult, error) {
+	if doc.Content == "" {
 		return nil, errors.New("document content is required (plaintext or a URL)")
 	}
 	cl, err := c.begin("add_document", project, scope.Write)
@@ -19,11 +19,26 @@ func (c *Client) AddDocument(ctx context.Context, project, content, customID str
 		return nil, err
 	}
 	body := smclient.PostV3DocumentsJSONRequestBody{
-		Content:      content,
+		Content:      doc.Content,
 		ContainerTag: &cl.tag,
 	}
-	if customID != "" {
-		body.CustomId = &customID
+	if doc.CustomID != "" {
+		body.CustomId = &doc.CustomID
+	}
+	if len(doc.Metadata) > 0 {
+		md := make(map[string]smclient.PostV3DocumentsJSONBody_Metadata_AdditionalProperties, len(doc.Metadata))
+		for k, v := range doc.Metadata {
+			// The generated type is a union whose only writer is a From* method;
+			// arm 0 is the string arm. It marshals the value into a RawMessage, so
+			// the error is a json.Marshal error on a string — unreachable, but
+			// swallowing it would hide a regeneration that reorders the arms.
+			var val smclient.PostV3DocumentsJSONBody_Metadata_AdditionalProperties
+			if err := val.FromPostV3DocumentsJSONBodyMetadata0(v); err != nil {
+				return nil, fmt.Errorf("encode metadata %q: %w", k, err)
+			}
+			md[k] = val
+		}
+		body.Metadata = &md
 	}
 	resp, err := c.inner.PostV3DocumentsWithResponse(ctx, body)
 	if err != nil {

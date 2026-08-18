@@ -46,12 +46,14 @@ func TestServerInstructions_ScopingParagraphMatchesMode(t *testing.T) {
 	}
 }
 
-// TestServerInstructions_StateTheMemoryHabits: this text IS the client's memory
-// behavior. Claude Code runs no hook, no script and no transcript capture
-// against this server, so a habit that is not spelled out here simply does not
-// happen — deleting a sentence silently turns the feature off rather than
-// breaking anything. Both moments must therefore stay named in both modes:
-// fetching context when work starts, and saving durable facts as they surface.
+// TestServerInstructions_StateTheMemoryHabits: this text IS the memory behavior
+// of any agent driving this server unaided, so a habit that is not spelled out
+// here simply does not happen — deleting a sentence silently turns the feature
+// off rather than breaking anything. Both moments must therefore stay named in
+// both modes: fetching context when work starts, and saving durable facts as
+// they surface. The plugin's automatic capture does not relax this; it is a
+// safety net under the agent's own curation, not a replacement for it (see the
+// note on introParagraph).
 func TestServerInstructions_StateTheMemoryHabits(t *testing.T) {
 	for _, mode := range []scope.Mode{scope.ModeEnforced, scope.ModePassthrough} {
 		got := ServerInstructions(mode)

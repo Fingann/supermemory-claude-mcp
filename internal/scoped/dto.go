@@ -231,3 +231,23 @@ type NewMemory struct {
 	// IsStatic marks permanent traits (name, profession, hometown).
 	IsStatic bool
 }
+
+// NewDocument is one document to ingest. It is a struct rather than a widening
+// parameter list because the optional fields are all upstream metadata that
+// only some callers set — a positional (content, customID, metadata) signature
+// puts three same-typed values in a row at every call site.
+type NewDocument struct {
+	// Content is the document body: plaintext, or a URL to ingest.
+	Content string
+	// CustomID is an optional stable client-side identifier (upstream caps it at
+	// 100 characters of letters, digits, hyphens, underscores and dots).
+	CustomID string
+	// Metadata is arbitrary key-value metadata stored alongside the document and
+	// carried onto the memories extracted from it. Values are strings only: the
+	// upstream field is a union (string/number/bool/[]string) and the gateway has
+	// no need for the other arms, so keeping it to strings avoids exporting a
+	// union type across this boundary. Provenance belongs here rather than in
+	// Content — anything embedded in the content becomes part of what upstream
+	// extracts memories from.
+	Metadata map[string]string
+}

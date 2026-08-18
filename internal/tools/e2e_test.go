@@ -31,6 +31,10 @@ type fakeDoc struct {
 	id      string
 	tags    []string
 	content string
+	// customID and metadata are recorded so the automatic session capture's wire
+	// shape is assertable from the client side of the round trip.
+	customID string
+	metadata map[string]any
 }
 
 type fakeSM struct {
@@ -122,7 +126,11 @@ func (f *fakeSM) handler() http.HandlerFunc {
 
 		case r.Method == http.MethodPost && r.URL.Path == "/v3/documents":
 			id := f.id("doc")
-			f.docs[id] = fakeDoc{id: id, tags: []string{str("containerTag")}, content: str("content")}
+			metadata, _ := body["metadata"].(map[string]any)
+			f.docs[id] = fakeDoc{
+				id: id, tags: []string{str("containerTag")}, content: str("content"),
+				customID: str("customId"), metadata: metadata,
+			}
 			writeJSON(w, map[string]any{"id": id, "status": "queued"})
 
 		case r.Method == http.MethodPost && r.URL.Path == "/v3/documents/list":
@@ -449,8 +457,36 @@ func TestE2E_ListToolsSchemas(t *testing.T) {
 			if err != nil {
 				t.Fatalf("list tools: %v", err)
 			}
-			if len(listed.Tools) != 11 {
-				t.Fatalf("expected 11 tools, got %d", len(listed.Tools))
+			// The exact set, not a count: a rename is as much a client-breaking
+			// change as an addition, and the hook wiring in plugin/hooks/hooks.json
+			// pins supermemory_save_turn by name.
+			want := map[string]bool{
+				"supermemory_search":          true,
+				"supermemory_add_memories":    true,
+				"supermemory_list_memories":   true,
+				"supermemory_update_memory":   true,
+				"supermemory_delete_memory":   true,
+				"supermemory_get_profile":     true,
+				"supermemory_add_document":    true,
+				"supermemory_list_documents":  true,
+				"supermemory_get_document":    true,
+				"supermemory_delete_document": true,
+				"supermemory_list_projects":   true,
+				"supermemory_save_turn":       true,
+			}
+			got := map[string]bool{}
+			for _, tool := range listed.Tools {
+				got[tool.Name] = true
+			}
+			for name := range want {
+				if !got[name] {
+					t.Errorf("tool %q is not exposed", name)
+				}
+			}
+			for name := range got {
+				if !want[name] {
+					t.Errorf("unexpected tool %q exposed", name)
+				}
 			}
 			readOnly := map[string]bool{
 				"supermemory_search":         true,

@@ -61,6 +61,16 @@ type Client struct {
 	scope scope.Scope
 }
 
+// RepoProject derives the repository project name for a client-supplied working
+// directory (see scope.Scope.RepoProject). It is exposed here because the tools
+// layer never holds a scope.Scope of its own — the whole point of this boundary
+// is that identity-dependent naming happens on the same side of it as identity-
+// dependent tagging, so a derived name is always sized for the caller who will
+// resolve it.
+func (c *Client) RepoProject(cwd string) string {
+	return c.scope.RepoProject(cwd)
+}
+
 // call carries the audit fields shared by every operation.
 type call struct {
 	op       string

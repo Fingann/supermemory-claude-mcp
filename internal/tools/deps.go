@@ -32,4 +32,5 @@ func Register(s *mcp.Server, d Deps) {
 	registerMemoryTools(s, d)
 	registerDocumentTools(s, d)
 	registerProjectTools(s, d)
+	registerTurnTools(s, d)
 }

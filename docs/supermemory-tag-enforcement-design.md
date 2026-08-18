@@ -374,8 +374,8 @@ leaves 30. A non-GUID claim logs that budget at startup.
 
 An identity that cannot be expressed in a tag at all (`auth0|abc123`,
 `user@example.com`) is rejected during verification under enforced scoping, as a
-401 with one clear log line — rather than verifying successfully and breaking all
-eleven tools later for a reason the caller cannot act on.
+401 with one clear log line — rather than verifying successfully and breaking
+every tool later for a reason the caller cannot act on.
 
 ### Discovery endpoint
 

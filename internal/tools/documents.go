@@ -38,7 +38,10 @@ func registerDocumentTools(s *mcp.Server, d Deps) {
 
 func (d Deps) addDocument(ctx context.Context, req *mcp.CallToolRequest, in AddDocumentInput) (*mcp.CallToolResult, scoped.AddDocumentResult, error) {
 	return do(d, req, func(c *scoped.Client) (*scoped.AddDocumentResult, error) {
-		return c.AddDocument(ctx, derefStr(in.Project), in.Content, derefStr(in.CustomID))
+		return c.AddDocument(ctx, derefStr(in.Project), scoped.NewDocument{
+			Content:  in.Content,
+			CustomID: derefStr(in.CustomID),
+		})
 	})
 }
 

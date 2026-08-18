@@ -86,3 +86,16 @@ type DeleteDocumentInput struct {
 // ListProjectsInput drives supermemory_list_projects. It takes no parameters;
 // the zero-field struct still reflects to a real {"type":"object"} schema.
 type ListProjectsInput struct{}
+
+// SaveTurnInput drives supermemory_save_turn. Its field names are snake_case
+// where the rest of this file is camelCase, deliberately: the sole caller is a
+// client hook whose config substitutes ${session_id} and ${cwd} into this
+// payload, and matching those template names keeps the hook JSON readable as
+// what it is. No `project` field — the bucket is derived from cwd, since a hook
+// has no way to choose one.
+type SaveTurnInput struct {
+	Content   string  `json:"content" jsonschema:"The raw text of the turn to capture, typically the assistant's final message."`
+	SessionID string  `json:"session_id" jsonschema:"The client's session identifier, recorded as capture metadata."`
+	Cwd       string  `json:"cwd" jsonschema:"Absolute path of the session's working directory; the repository project is derived from its last element."`
+	Source    *string `json:"source,omitempty" jsonschema:"Which hook produced this capture, e.g. 'stop' for an end-of-turn assistant message or 'prompt' for a user prompt. Defaults to 'stop'."`
+}

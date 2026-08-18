@@ -11,11 +11,20 @@ import (
 // edited.
 
 // introParagraph frames what the server is and, more importantly, WHEN to use
-// it: this text is the whole memory behavior. There is no hook, no script and
-// no transcript capture on the client side, so a habit not stated here does not
-// happen. It names the three moments that matter (session start, before asking
-// the user, as facts surface) rather than leaving "be proactive" to
-// interpretation. Mode-independent.
+// it: this text is the whole memory behavior an agent will exhibit on its own,
+// so a habit not stated here does not happen. It names the three moments that
+// matter (session start, before asking the user, as facts surface) rather than
+// leaving "be proactive" to interpretation. Mode-independent.
+//
+// The client-side plugin (plugin/) does now capture turns automatically through
+// supermemory_save_turn, but that capture is deliberately NOT mentioned here,
+// for two reasons. It is per-client — a plain MCP client with no hooks gets
+// none of it, and instructions that describe someone else's plugin would be
+// wrong for most callers. And telling an agent its output is already being
+// saved invites it to stop curating memories, trading a written fact for
+// whatever upstream manages to extract from raw transcript — a strictly worse
+// store. The two paths are meant to overlap: the hook catches what the agent
+// fails to write down, not the reverse.
 const introParagraph = `supermemory-mcp is a persistent memory layer shared by your team's agents. Use it unprompted. When a session begins substantive work, call supermemory_get_profile for context (omit project; call it again with repo_<repository-name> when working in a repo). Search before asking the user something they may already have told you. As durable facts surface — preferences, conventions, decisions and their why — save them with supermemory_add_memories. Never store secrets or throwaway detail.`
 
 // scopingEnforced describes the per-user namespacing the LLM can rely on,
