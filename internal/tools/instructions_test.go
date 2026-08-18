@@ -45,3 +45,24 @@ func TestServerInstructions_ScopingParagraphMatchesMode(t *testing.T) {
 		t.Fatal("the zero Mode must produce the enforced instructions")
 	}
 }
+
+// TestServerInstructions_StateTheMemoryHabits: this text IS the client's memory
+// behavior. Claude Code runs no hook, no script and no transcript capture
+// against this server, so a habit that is not spelled out here simply does not
+// happen — deleting a sentence silently turns the feature off rather than
+// breaking anything. Both moments must therefore stay named in both modes:
+// fetching context when work starts, and saving durable facts as they surface.
+func TestServerInstructions_StateTheMemoryHabits(t *testing.T) {
+	for _, mode := range []scope.Mode{scope.ModeEnforced, scope.ModePassthrough} {
+		got := ServerInstructions(mode)
+		for _, want := range []string{
+			"supermemory_get_profile",  // fetch context at the start of work
+			"supermemory_add_memories", // save durable facts during work
+			"Search before asking the user",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("mode %q: instructions must state the memory habit %q", mode, want)
+			}
+		}
+	}
+}
