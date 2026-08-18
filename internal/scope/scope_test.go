@@ -181,6 +181,82 @@ func TestDisplay(t *testing.T) {
 	}
 }
 
+// TestPassthrough_ResolveIsVerbatim: the passthrough contract is that the
+// supplied string IS the upstream tag — including tags shaped like this
+// gateway's own `user:<id>:<tag>` output, which passthrough exists to address.
+func TestPassthrough_ResolveIsVerbatim(t *testing.T) {
+	s := NewPassthrough("sondre")
+	if !s.Passthrough() {
+		t.Fatal("NewPassthrough must report Passthrough() == true")
+	}
+	tests := []struct {
+		name     string
+		supplied string
+		wantTag  string
+		wantErr  error
+	}{
+		{name: "empty maps to default", supplied: "", wantTag: defaultTag},
+		{name: "plain tag verbatim", supplied: "repo_a", wantTag: "repo_a"},
+		{name: "colon tag verbatim", supplied: "team:x", wantTag: "team:x"},
+		{name: "gateway-shaped tag verbatim", supplied: "user:alice:repo_a", wantTag: "user:alice:repo_a"},
+		{name: "dot tag verbatim", supplied: "docs.v2", wantTag: "docs.v2"},
+		{name: "100 chars accepted", supplied: strings.Repeat("a", 100), wantTag: strings.Repeat("a", 100)},
+		{name: "over 100 chars rejected", supplied: strings.Repeat("a", 101), wantErr: ErrInvalidTag},
+		{name: "whitespace rejected", supplied: "team x", wantErr: ErrInvalidTag},
+		{name: "leading space rejected", supplied: " repo", wantErr: ErrInvalidTag},
+		{name: "unicode rejected", supplied: "héllo", wantErr: ErrInvalidTag},
+		{name: "nul rejected", supplied: "a\x00b", wantErr: ErrInvalidTag},
+		{name: "slash rejected", supplied: "a/b", wantErr: ErrInvalidTag},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, p := range []Permission{Read, Write} {
+				tag, sharedHit, err := s.Resolve(tt.supplied, p)
+				if tt.wantErr != nil {
+					if !errors.Is(err, tt.wantErr) {
+						t.Fatalf("Resolve(%q, %v) error = %v, want %v", tt.supplied, p, err, tt.wantErr)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatalf("Resolve(%q, %v): unexpected error: %v", tt.supplied, p, err)
+				}
+				if tag != tt.wantTag || sharedHit {
+					t.Fatalf("Resolve(%q, %v) = (%q, %v), want (%q, false)", tt.supplied, p, tag, sharedHit, tt.wantTag)
+				}
+			}
+		})
+	}
+}
+
+// TestPassthrough_EverythingVisibleAndUnrewritten: with no namespacing there is
+// nothing to filter and nothing to translate, and an empty audit-only UserID
+// must not turn Display into a "user::" prefix stripper.
+func TestPassthrough_EverythingVisibleAndUnrewritten(t *testing.T) {
+	for _, userID := range []string{"sondre", ""} {
+		s := NewPassthrough(userID)
+		for _, tag := range []string{"user:alice:repo_a", "platform:shared", "untagged", "user::odd", ""} {
+			if !s.Allowed(tag) || !s.AllowedFor(tag, Write) {
+				t.Errorf("user %q: tag %q must be visible and writable in passthrough", userID, tag)
+			}
+			if got := s.Display(tag); got != tag {
+				t.Errorf("user %q: Display(%q) = %q, want the tag unchanged", userID, tag, got)
+			}
+		}
+	}
+}
+
+// TestNew_IsNotPassthrough: the enforced constructor must never produce a Scope
+// that skips the checks — the zero value of the flag is the safe one.
+func TestNew_IsNotPassthrough(t *testing.T) {
+	if mustScope(t, "sondre").Passthrough() {
+		t.Fatal("New must produce an enforcing Scope")
+	}
+	if (Scope{}).Passthrough() {
+		t.Fatal("the zero Scope must enforce, not pass through")
+	}
+}
+
 func TestValidateShared(t *testing.T) {
 	valid := SharedTag{Alias: "ok", Tag: "team:ok", Read: AccessList{All: true}}
 	tests := []struct {
@@ -237,6 +313,9 @@ func FuzzResolve(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, supplied string) {
 		for _, s := range scopes {
+			if s.Passthrough() {
+				t.Fatalf("user %s: New must never build a passthrough Scope", s.UserID)
+			}
 			for _, p := range []Permission{Read, Write} {
 				tag, sharedHit, err := s.Resolve(supplied, p)
 				if err != nil {
@@ -257,6 +336,47 @@ func FuzzResolve(f *testing.F) {
 				rest := strings.TrimPrefix(tag, "user:"+s.UserID+":")
 				if strings.Contains(rest, ":") {
 					t.Fatalf("user %s: Resolve(%q) allowed a delimiter into the suffix: %q", s.UserID, supplied, tag)
+				}
+			}
+		}
+	})
+}
+
+// FuzzResolvePassthrough is the passthrough counterpart to FuzzResolve. Where
+// the enforced invariant is "never leaves the caller's namespace", the
+// passthrough invariant is "never invents a tag": for ANY input, Resolve either
+// rejects it or returns exactly what was supplied — with the single documented
+// exception of empty, which becomes "default" so upstream's required
+// containerTag fields are never sent blank.
+func FuzzResolvePassthrough(f *testing.F) {
+	for _, seed := range []string{
+		"", "repo_a", "a:b", "user:alice:x", "user:", ":", "héllo", "\x00",
+		strings.Repeat("a", 101), "platform:shared", "default", "docs.v2",
+		" leading", "trailing ", "a/b", "-", "_", ".",
+	} {
+		f.Add(seed)
+	}
+	scopes := []Scope{NewPassthrough("sondre"), NewPassthrough("")}
+
+	f.Fuzz(func(t *testing.T, supplied string) {
+		want := supplied
+		if want == "" {
+			want = "default"
+		}
+		for _, s := range scopes {
+			for _, p := range []Permission{Read, Write} {
+				tag, sharedHit, err := s.Resolve(supplied, p)
+				if err != nil {
+					continue
+				}
+				if tag != want {
+					t.Fatalf("Resolve(%q) = %q, want the supplied tag %q verbatim", supplied, tag, want)
+				}
+				if sharedHit {
+					t.Fatalf("Resolve(%q) reported a shared hit: passthrough has no allowlist", supplied)
+				}
+				if len(tag) > maxFinalTagLen {
+					t.Fatalf("Resolve(%q) produced an over-long tag (%d chars)", supplied, len(tag))
 				}
 			}
 		}
