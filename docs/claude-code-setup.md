@@ -11,7 +11,7 @@ the saving half happen whether the model cooperates or not.
 > a local test issuer, but **no identity-provider app registration exists yet**,
 > so nothing below has been run against a real deployment. The client IDs and
 > hostnames are placeholders until ops completes the registration (see the
-> deployment example in the README).
+> deployment example in [deploy-entra.md](deploy-entra.md)).
 
 ## Connect
 

@@ -8,9 +8,12 @@ tag that reaches upstream embeds the authenticated caller's identity
 That enforcement is opt-in (`AUTH_MODE=sso SCOPE_MODE=enforced`); out of the
 box the binary runs as a plain, unauthenticated supermemory agent. See
 [Modes](#modes). The design of record is
-[docs/supermemory-tag-enforcement-design.md](docs/supermemory-tag-enforcement-design.md);
-Claude Code client setup is
-[docs/claude-code-setup.md](docs/claude-code-setup.md).
+[docs/supermemory-tag-enforcement-design.md](docs/supermemory-tag-enforcement-design.md)
+(deliberate departures from it:
+[docs/design-divergences.md](docs/design-divergences.md)); Claude Code client
+setup is [docs/claude-code-setup.md](docs/claude-code-setup.md).
+
+## Architecture
 
 ```
 MCP client --bearer--> /mcp (StreamableHTTP, modelcontextprotocol/go-sdk)
@@ -33,10 +36,68 @@ MCP client --bearer--> /mcp (StreamableHTTP, modelcontextprotocol/go-sdk)
 - `internal/tools` — the twelve MCP tools; LLM-facing vocabulary (`project`,
   never `containerTag`), error-to-prose mapping, per-call summary log.
 - `internal/smclient` — oapi-codegen output; never hand-edited.
-- `plugin/` — the Claude Code plugin: four hooks, all of them static files
-  (`cat` and one declarative `mcp_tool` call), no runtime of any kind. It is what
-  makes the saving half of memory deterministic rather than advisory. See
-  [plugin/README.md](plugin/README.md).
+- `plugin/` — the Claude Code plugin: four hooks, all static files, no runtime.
+  It makes the saving half of memory deterministic; see [plugin/README.md](plugin/README.md).
+
+## Connecting an MCP client
+
+The gateway speaks StreamableHTTP (`modelcontextprotocol/go-sdk`) at
+`POST /mcp`; `GET /healthz` answers `200 ok` for probes. Any spec-compliant MCP
+client works — what it needs to send depends on [`AUTH_MODE`](#modes):
+
+- `none` — connect with no auth header.
+- `api` — send a static `Authorization: Bearer <token>` header, where the token
+  is one of the values configured in `AUTH_TOKENS`.
+- `sso` — standard MCP OAuth discovery: a tokenless request gets a `401` with
+  `WWW-Authenticate: Bearer resource_metadata=...`, the client fetches that
+  RFC 9728 protected-resource metadata, finds the authorization server in it,
+  and runs the provider login. Nothing needs to be configured out of band
+  beyond the OAuth client ID.
+
+What the connected client can do is under [Tools](#tools); what identity and
+isolation mean in each configuration is under [Modes](#modes).
+
+## Adding to Claude Code
+
+[docs/claude-code-setup.md](docs/claude-code-setup.md) is the full guide; the
+short version:
+
+```sh
+claude mcp add --transport http \
+  --client-id <client-id> --callback-port 9473 \
+  supermemory https://supermemory-mcp.<host>/mcp
+```
+
+Then `/mcp` → **Authenticate**. A browser opens once; Claude Code refreshes the
+token by itself from then on. Alternatively, check the connection into a
+repository as a project `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "supermemory": {
+      "type": "http",
+      "url": "https://supermemory-mcp.<host>/mcp",
+      "oauth": { "clientId": "<client-id>", "callbackPort": 9473 }
+    }
+  }
+}
+```
+
+Either way the server **must be named `supermemory`**: the plugin's hooks pin
+that name, and under any other name they silently do nothing.
+
+The optional Claude Code plugin (`claude plugin marketplace add <this repo>`
+then `claude plugin install supermemory`, or `claude --plugin-dir ./plugin`
+from a checkout) wires four hooks: a SessionStart directive to load your
+profile, a UserPromptSubmit recall reminder, auto-approval of the read-only
+tools, and a Stop hook that captures each turn's final assistant message via
+`supermemory_save_turn` over Claude Code's own authenticated connection —
+deterministic saving, no credential of its own, no model turn. Be aware that
+it uploads the assistant's output on every turn, echoed secrets included;
+[plugin/README.md](plugin/README.md) has the details and the off switch. If
+you skip the plugin, the setup doc has a six-line `permissions.allow` snippet
+that auto-approves just the read-only tools.
 
 ## Tools
 
@@ -55,49 +116,37 @@ MCP client --bearer--> /mcp (StreamableHTTP, modelcontextprotocol/go-sdk)
 | `supermemory_list_projects` | `GET /v3/container-tags/list` | read-only, response-filtered |
 | `supermemory_save_turn` | `POST /v3/documents` | automatic capture, called by client hooks (see `plugin/`) |
 
-`supermemory_save_turn` is the one tool not meant for agents. It exists for the
-client-side hook in `plugin/`, which fires at the end of every turn and calls it
-over the client's own authenticated MCP connection — that is what turns memory
-from something the server instructions *ask* for into something that happens
-whether or not the session cooperates. Because a hook can only supply a path and
-a blob of text, everything requiring judgement happens gateway-side: the project
-is derived from the last element of `cwd` (sanitized into the tag charset, so an
-ordinary directory name like `next.js-app` works, and truncated to what the
-caller's identity leaves of the 100-char tag budget), turns under 80 characters
-are skipped as chaff — reported as `{"skipped": true}` with a reason, a *success*,
-since a hook firing on every "Done." has nothing useful to do with an error — and
-provenance (`session_id`, `source`, `capture: auto`) is attached as document
-metadata rather than prepended to the content, where upstream would extract it
-back out as a remembered fact. Captures go through the document path, not
-`add_memories`: a turn is raw material, and document ingestion is what separates
-the decisions in it from the chatter around it.
-
-Deriving from `cwd` is what a hook can supply, not what is ideal: a session
-started in a subdirectory of a repository derives that subdirectory's name, while
-the model — told to use `repo_<repository-name>` — writes to the repository's. They
-agree whenever the session starts at the repository root, which is the normal
-case; closing the gap entirely would require the client to resolve the git root,
-which means shipping a script.
+`supermemory_save_turn` is the one tool not meant for agents: the plugin's Stop
+hook calls it at the end of every turn over the client's own authenticated MCP
+connection, which is what turns saving from something the server instructions
+*ask* for into something that happens regardless. Everything requiring
+judgement happens gateway-side: the project is derived from the last element of
+`cwd`, turns under 80 characters are skipped as chaff (reported as a success),
+and provenance (`session_id`, `source`, `capture: auto`) rides as document
+metadata rather than content. Captures go through the document path, not
+`add_memories`, so ingestion extracts the decisions instead of storing raw
+transcript. Details — including the cwd-vs-git-root seam for sessions started
+in a subdirectory — are in [plugin/README.md](plugin/README.md).
 
 Every tool except `supermemory_save_turn` (which derives one) takes an optional
-`project`; omitted means the `default` space. What
-a project *means* depends on `SCOPE_MODE`: enforced accepts 1–60 chars of
-`[a-zA-Z0-9_-]` and namespaces it under the caller (the effective length is
-whatever the identity leaves of the 100-char tag budget — as little as 30 for a
-long OIDC subject), passthrough accepts 1–100
-chars of `[a-zA-Z0-9:._-]` and uses it as the upstream container tag directly.
-Shared projects are configured aliases (see `SHARED_TAGS`, enforced only).
+`project`; omitted means the `default` space. What a project *means* depends on
+`SCOPE_MODE`: enforced accepts 1–60 chars of `[a-zA-Z0-9_-]` and namespaces it
+under the caller (the effective length is whatever the identity leaves of the
+100-char tag budget — as little as 30 for a long OIDC subject); passthrough
+accepts 1–100 chars of `[a-zA-Z0-9:._-]` and uses it as the upstream container
+tag directly. Shared projects are configured aliases (see `SHARED_TAGS`,
+enforced only).
 
 The tool descriptions teach LLMs a three-way bucket taxonomy so independent
 sessions converge on the same names: personal facts → the default bucket (omit
-`project`), repo facts → `repo_<reponame>` (the prefix keeps a repo named
-`infrastructure` from colliding with a team bucket of the same name; `SHARED_TAGS`
+`project`); repo facts → `repo_<reponame>` (the prefix keeps a repo named
+`infrastructure` from colliding with a same-named team bucket, and `SHARED_TAGS`
 aliases starting with `repo_` are rejected at startup to keep the namespace
-reserved), team facts → a shared bucket discovered via
-`supermemory_list_projects` (never invented — in enforced mode an invented
-"team" name silently creates a private bucket).
-Memory `update`/`delete` deliberately expose only `id` — the upstream
-exact-content-match alternative is a footgun on destructive ops.
+reserved); team facts → a shared bucket discovered via
+`supermemory_list_projects`, never invented — in enforced mode an invented
+"team" name silently creates a private bucket. Memory `update`/`delete`
+deliberately expose only `id`: the upstream exact-content-match alternative is
+a footgun on destructive ops.
 
 ## Modes
 
@@ -135,6 +184,9 @@ Configurations refused outright rather than silently reinterpreted:
 - `SHARED_TAGS` set while `SCOPE_MODE` is `passthrough` — aliases mean nothing
   when the real tag is already addressable, so honoring the list would be a no-op.
 
+Upgrading a deployment from before `AUTH_MODE` existed? The defaults do **not**
+preserve the old behavior — see [docs/upgrading.md](docs/upgrading.md).
+
 ### SSO (`AUTH_MODE=sso`)
 
 Inbound RS256 JWT access tokens are verified against the issuer's published keys
@@ -149,12 +201,10 @@ read it. A tokenless request to `/mcp` gets `401` with
 discovers where to authenticate without being told out of band.
 
 The document is mounted at **both** the path in `MCP_RESOURCE_METADATA_URL` and
-the bare `/.well-known/oauth-protected-resource`. RFC 9728 allows a per-resource
-suffix (`…/oauth-protected-resource/mcp`), and since that configured URL is what
-the 401 advertises verbatim, serving only the bare path would 404 the very URL
-the gateway just handed the client; serving only the configured path would break
-clients that derive the bare one themselves. The startup log names the paths it
-actually mounted.
+the bare `/.well-known/oauth-protected-resource`: RFC 9728 allows a per-resource
+suffix, the 401 advertises the configured URL verbatim, and some clients derive
+the bare path themselves — serving only one of the two would 404 the other. The
+startup log names the paths it actually mounted.
 
 Identity: `OIDC_USER_ID_CLAIM` picks the claim that becomes the user, and under
 `SCOPE_MODE=enforced` the `<id>` in every `user:<id>:<project>` tag. It must
@@ -166,74 +216,10 @@ upstream's 100-char limit, a long identity shrinks the usable project name: a
 36-char `oid` leaves 58 characters, a 64-char identity leaves 30. A non-GUID
 claim logs that budget at startup.
 
-Client setup for Claude Code (the `claude mcp add` one-liner, a project
-`.mcp.json`, and the read-only auto-approve list) is in
-[docs/claude-code-setup.md](docs/claude-code-setup.md).
-
-#### Deployment example: Microsoft Entra ID
-
-**Not done yet — this is the ops to-do**, and nothing below has been run against
-a live tenant. The `sso` path is verified only against a local test issuer.
-
-1. Register a new server application for supermemory-mcp with
-   `requestedAccessTokenVersion: 2`.
-2. Set its Application ID URI to the server origin (e.g.
-   `https://supermemory-mcp.<host>/`, and `api://<appid>`).
-3. Expose a delegated scope `mcp.tools`.
-4. Grant the existing shared public client `mcp-client` (`<client-id>`)
-   delegated permission to it, with admin consent.
-
-Then:
-
-```sh
-OIDC_ISSUER=https://login.microsoftonline.com/<tenant-guid>/v2.0
-OIDC_AUDIENCE=<server app GUID>
-OIDC_USER_ID_CLAIM=oid
-MCP_SCOPES=mcp.tools
-MCP_SCOPES_SUPPORTED=https://supermemory-mcp.<host>//mcp.tools
-```
-
-Three Entra-specific details, each of which costs a debugging loop if missed:
-
-- **Use the tenant GUID in the issuer**, not the domain form: the token's `iss`
-  is compared exactly against the discovery document's, and the domain form does
-  not match.
-- **`OIDC_USER_ID_CLAIM=oid`**, not the `sub` default: `oid` is stable per user
-  per tenant across applications, while `sub` is per-application (a second app
-  would see the same person as a different user).
-- **The advertised scope needs the double slash.** Entra emits the short
-  `mcp.tools` in `scp`, but rejects an authorize request that pairs a bare scope
-  with a resource indicator (AADSTS9010010), and it byte-compares the resource
-  prefix — so with an Application ID URI of `https://host/` the advertised value
-  must be `https://host//mcp.tools`. That is what `MCP_SCOPES_SUPPORTED` exists
-  for.
-
-Any other OIDC provider needs only its own issuer and audience, and can keep the
-`sub` default.
-
-**Upgrading a pre-`AUTH_MODE` deployment:** set **both** `AUTH_MODE=api` **and**
-`SCOPE_MODE=enforced` to keep today's behavior. `AUTH_MODE=api` alone keeps the
-401s but dissolves isolation: every `user:<id>:<project>` tag becomes
-addressable by every caller (passthrough permits `:` precisely so pre-existing
-tags stay reachable), and every user's `default` project collapses into one
-shared `default`. The startup log states both modes; `AUTH_MODE=none` also logs
-a warning that `/mcp` is open.
-
-Three more changes bite on upgrade, none of them related to auth:
-
-- **`HTTP_ADDR` now defaults to `:6768`** (it was `:8080`), so it sits one above
-  the supermemory-server default port. A Service, ingress or compose healthcheck
-  pinned to 8080 stops matching. Either set `HTTP_ADDR=:8080` explicitly or move
-  the target.
-- **`SUPERMEMORY_BASE_URL` is required unless `ENV=dev`.** The localhost default
-  is a local-run convenience only; a deployment that never set the variable used
-  to boot and fail every tool call, and now refuses to start. The container image
-  sets `ENV=container` for exactly this reason — inside a container, a localhost
-  fallback points at the container itself — so `docker run` needs the upstream URL
-  passed explicitly (or `-e ENV=dev` to opt back into the fallback).
-- **`SHARED_TAGS` aliases may no longer start with `repo_`**, which is reserved
-  for per-user repository buckets. A previously valid allowlist containing one is
-  now a startup failure; rename the alias.
+Deploying against Microsoft Entra ID — the app registration steps and the three
+Entra-specific traps — is covered in
+[docs/deploy-entra.md](docs/deploy-entra.md); any other OIDC provider needs only
+its own issuer and audience values.
 
 ## Configuration (env only)
 
@@ -246,12 +232,12 @@ Three more changes bite on upgrade, none of them related to auth:
 | `AUTH_TOKENS` | iff `AUTH_MODE=api` | — | `userid=token,userid=token`; user IDs `[a-zA-Z0-9_-]{1,64}`. Rejected under `none` and `sso` |
 | `OIDC_ISSUER` | iff `AUTH_MODE=sso` | — | full issuer URL; discovery runs at `<issuer>/.well-known/openid-configuration` and the token's `iss` must match it exactly. Rejected under other modes |
 | `OIDC_AUDIENCE` | iff `AUTH_MODE=sso` | — | expected `aud` — this server's identifier at the provider. Rejected under other modes |
-| `OIDC_USER_ID_CLAIM` | no | `sub` | claim that becomes the identity; set `oid` on Entra ID. See [SSO](#sso-auth_modesso) |
-| `MCP_RESOURCE_URL` | iff `AUTH_MODE=sso` | — | resource identifier published in the protected-resource metadata. Must be an absolute URI with no fragment — any scheme, so `api://<app-id>` is fine — validated at startup, since the authorization server compares it byte-for-byte and a scheme-less typo would only surface as a provider-side error |
+| `OIDC_USER_ID_CLAIM` | no | `sub` | claim that becomes the identity; set `oid` on Entra ID (see [docs/deploy-entra.md](docs/deploy-entra.md)) |
+| `MCP_RESOURCE_URL` | iff `AUTH_MODE=sso` | — | resource identifier published in the protected-resource metadata. Must be an absolute URI with no fragment — any scheme, so `api://<app-id>` is fine — validated at startup, since the authorization server compares it byte-for-byte |
 | `MCP_RESOURCE_METADATA_URL` | iff `AUTH_MODE=sso` | — | absolute URL of this server's protected-resource metadata; echoed in the 401 challenge and **served at its own path** as well as the bare well-known one. Must parse and carry a path (validated at startup) |
 | `MCP_AUTHORIZATION_SERVERS` | no | `OIDC_ISSUER` | comma-separated; only needed when the authorization server is not the issuer |
 | `MCP_SCOPES` | no | `mcp.tools` | comma-separated scopes **required** on an inbound token (checked against `scp` or `scope`) |
-| `MCP_SCOPES_SUPPORTED` | no | `MCP_SCOPES` | scopes **advertised** to clients; Entra needs the double-slash form (see [SSO](#sso-auth_modesso)) |
+| `MCP_SCOPES_SUPPORTED` | no | `MCP_SCOPES` | scopes **advertised** to clients; Entra needs the double-slash form (see [docs/deploy-entra.md](docs/deploy-entra.md)) |
 | `MCP_BEARER_METHODS` | no | `header` | advertised bearer methods |
 | `SHARED_TAGS` | no | none | JSON array, see `.env.example`; validated at load; optional per-tag `description` (≤500 chars) is the purpose line shown by `supermemory_list_projects`. `SCOPE_MODE=enforced` only |
 | `SUPERMEMORY_HTTP_TIMEOUT` | no | `15s` | Go duration |
@@ -296,7 +282,9 @@ curl -s -X POST localhost:6768/mcp \
 
 Here an added memory must log `resolved_tag=user:sondre:default`.
 
-The production configuration, against an identity provider:
+The production configuration, against an identity provider (the `OIDC_*` and
+`MCP_SCOPES_SUPPORTED` values come from the app registration — see
+[docs/deploy-entra.md](docs/deploy-entra.md)):
 
 ```sh
 SUPERMEMORY_API_KEY=<master-key> \
@@ -340,68 +328,30 @@ supermemory-server upgrade:
 2. `make openapi-client && go build ./... && go test ./...`.
 3. Re-verify empirically that the deprecated `containerTags` filter on
    `POST /v3/documents/list` still behaves (or is still safely ignored): the
-   gateway's response filter is the trust boundary either way, but the filter
-   field reduces over-fetch. The upstream tag filter is cooperative, not a
-   security boundary — this gateway IS the boundary.
-
-## Decided divergences from the design doc
-
-- **By-ID ownership failure returns "not found", not 403** (§9.5 wording):
-  a 403 would be an existence oracle for other tenants' document IDs. The true
-  reason is preserved in the audit log (`operation=get_document/delete_document`).
-- **`x-sm-project` header support (§3.2) is dropped, not deferred**: upstream
-  removed it in their MCP revamp; tool arguments are the input surface.
-- **A shared-alias match is authoritative**: a permission failure on a shared
-  alias errors (read → "not readable", write → "read-only access") instead of
-  falling through to a personal tag that would silently shadow the alias.
-- `SHARED_TAGS` is JSON-in-env rather than the doc's YAML sketch (stdlib-only,
-  drops into a ConfigMap value); promote to `SHARED_TAGS_FILE` if it grows.
-- **Pass-through exists as a mode**, against the doc's §3.1 anti-goal. It is
-  opt-in (`SCOPE_MODE=passthrough`), never reachable from an enforced scope,
-  and config refuses to pair it with anything that would look like enforcement.
-  See the dated amendment in the design doc.
-
-### Passthrough-mode divergences
-
-`SCOPE_MODE=passthrough` keeps the same twelve tools and the same `project`
-vocabulary, but:
-
-- The project is still **validated** (1–100 chars of `[a-zA-Z0-9:._-]`, matching
-  upstream's own containerTag limit) — permissive, not unchecked. `:` and `.`
-  are allowed because passthrough addresses pre-existing upstream tags,
-  including `user:<id>:<project>` ones this gateway wrote in enforced mode.
-- An empty project always maps to `"default"`, never to a tag-less query over
-  all data: several upstream operations require a non-empty `containerTag`, and
-  a silent all-data search is not what "no project" should mean.
-- Memory listing still sends a single-element `containerTags`, and
-  `update`/`delete` are still by-ID only. Multi-tag listing and a genuinely
-  tag-less search are documented gaps, not built.
-- Document listings include untagged and other callers' documents, and forward
-  upstream's `total`. There is no filtering to make ragged pages out of.
+   filter field reduces over-fetch, but the upstream tag filter is cooperative,
+   not a security boundary — this gateway's response filter IS the boundary.
 
 ## Deferred (seams left in place)
 
-- **Identity-provider registration**: `AUTH_MODE=sso` is implemented and verified
-  against a local test issuer, but no app registration exists yet, so it has
-  never run against a live provider. The steps and the Entra-specific traps are
-  in [Modes](#deployment-example-microsoft-entra-id); budget a debugging loop for
-  AADSTS errors.
-- **Raw transcript upload** is consciously dropped, not deferred. Per-turn
-  capture (`supermemory_save_turn`, driven by the hooks in `plugin/`) covers the
-  case it was for, without the plumbing: uploading a whole transcript would need
-  the gateway to proxy upstream's `POST /v3/documents/file` behind a single-use
-  upload ticket so the bytes could go disk→network without passing through the
-  model's context. The seam is `AddDocument`; nothing else is built.
-- **Memory *retrieval* is still advisory.** Saving is now enforced by the Stop
-  hook, but the injection half is not: a `mcp_tool` hook's result is not added to
-  the model's context, and on `SessionStart` the hook fires before the MCP
-  servers are even connected. So fetching context still depends on the model
-  acting on a static directive (`plugin/hooks/session-start.md` plus the server
-  instructions). See `plugin/README.md` for what that does and does not buy.
+Decided divergences from the design doc are catalogued separately in
+[docs/design-divergences.md](docs/design-divergences.md). What remains open:
+
+- **Identity-provider registration**: `AUTH_MODE=sso` is verified only against a
+  local test issuer; no app registration exists yet. The steps and the
+  Entra-specific traps are in [docs/deploy-entra.md](docs/deploy-entra.md);
+  budget a debugging loop for AADSTS errors.
+- **Raw transcript upload** is consciously dropped, not deferred: per-turn
+  capture (`supermemory_save_turn`, driven by the hooks in `plugin/`) covers its
+  use case without the single-use upload-ticket proxy it would require (see
+  [plugin/README.md](plugin/README.md)). The seam is `AddDocument`.
+- **Memory *retrieval* is still advisory.** Saving is enforced by the Stop hook,
+  but an `mcp_tool` hook's result never reaches the model's context and the
+  SessionStart hook fires before MCP servers connect, so fetching still depends
+  on static directives the model must act on. See [plugin/README.md](plugin/README.md).
 - **Self-hosted distillation quality** is unverified: whether
-  `supermemory_get_profile` returns something useful after real
-  `add_memories` writes still needs a live check against supermemory-server. If
-  it is weak, the instructions should favor `supermemory_search` for context.
+  `supermemory_get_profile` returns something useful after real `add_memories`
+  writes needs a live check; if it is weak, the instructions should favor
+  `supermemory_search` for context.
 - **CI pipeline / ECR terraform / kustomize deploy** — mirror driftlock-mcp's
   when this graduates from dev.
 - **Audit retention**: the design doc requires ≥90 days; that is the deploy
