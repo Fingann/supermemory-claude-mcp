@@ -124,10 +124,11 @@ type AddDocumentResult struct {
 	Status string `json:"status"`
 }
 
-// DocumentList is one page of documents visible to the caller. The page is
-// filtered in the gateway (the response-side trust boundary), so pages can be
-// ragged: Count is the post-filter size of THIS page, and upstream totals are
-// deliberately not forwarded — they could reveal other tenants' volume.
+// DocumentList is one page of documents visible to the caller. In enforced
+// mode the page is filtered in the gateway (the response-side trust boundary),
+// so pages can be ragged: Count is the post-filter size of THIS page, and
+// upstream totals are deliberately not forwarded — they could reveal other
+// tenants' volume.
 type DocumentList struct {
 	Documents []Document `json:"documents"`
 	// Count is the number of documents on this page after filtering.
@@ -136,6 +137,12 @@ type DocumentList struct {
 	Page int `json:"page"`
 	// HasMore reports whether upstream has further pages to request.
 	HasMore bool `json:"hasMore"`
+	// Total is upstream's total across all pages. Set in passthrough mode
+	// only, where nothing is filtered out and the number therefore describes
+	// exactly what the caller can see; nil (and omitted) in enforced mode,
+	// which keeps enforced payloads byte-for-byte what they always were. A
+	// pointer, not a plain int, so a legitimate total of 0 still reports.
+	Total *int `json:"total,omitempty"`
 }
 
 // Document is one stored document. Tags holds display-form container tags

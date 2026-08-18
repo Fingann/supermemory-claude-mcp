@@ -88,13 +88,26 @@ func (c *Client) begin(op, supplied string, p scope.Permission) (call, error) {
 // audit emits the one structured event per upstream call (§8). Retention
 // (≥90 days) is the deploy pipeline's job.
 func (c *Client) audit(cl call, upstreamStatus int) {
+	// An unauthenticated caller (AUTH_MODE=none) still gets an audit line;
+	// "anonymous" says that outright rather than leaving the field blank,
+	// where it reads as a logging bug. With AUTH_MODE=api the real verified
+	// user is recorded even in passthrough mode.
+	userID := c.scope.UserID
+	if userID == "" {
+		userID = "anonymous"
+	}
 	attrs := []any{
-		"user_id", c.scope.UserID,
+		"user_id", userID,
 		"operation", cl.op,
 		"supplied_tag", cl.supplied,
 		"resolved_tag", cl.tag,
 		"shared_hit", cl.shared,
 		"upstream_status", upstreamStatus,
+	}
+	if c.scope.Passthrough() {
+		// Explicit in the log line: a resolved_tag that carries no user prefix
+		// is expected here, not a break in the enforcement.
+		attrs = append(attrs, "passthrough", true)
 	}
 	if cl.docID != "" {
 		attrs = append(attrs, "doc_id", cl.docID)

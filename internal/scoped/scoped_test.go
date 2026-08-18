@@ -79,6 +79,20 @@ func newClient(t *testing.T, stub *smStub, userID string) *Client {
 	return f.For(sc)
 }
 
+// newPassthroughClient wires a real generated client at the stub in
+// passthrough mode, with an audit-only user (empty for the unauthenticated
+// AUTH_MODE=none shape).
+func newPassthroughClient(t *testing.T, stub *smStub, userID string) *Client {
+	t.Helper()
+	ts := httptest.NewServer(stub.handler())
+	t.Cleanup(ts.Close)
+	f, err := NewFactory(ts.URL, "master-key", ts.Client())
+	if err != nil {
+		t.Fatalf("NewFactory: %v", err)
+	}
+	return f.For(scope.NewPassthrough(userID))
+}
+
 // bodyJSON decodes a captured request body for field assertions.
 func bodyJSON(t *testing.T, req stubReq) map[string]any {
 	t.Helper()
@@ -419,5 +433,119 @@ func TestGetProfile_MapsSections(t *testing.T) {
 	}
 	if body := bodyJSON(t, stub.reqs[0]); body["containerTag"] != "user:sondre:default" {
 		t.Fatalf("profile must be tag-scoped, got %v", body["containerTag"])
+	}
+}
+
+// ---- passthrough mode (SCOPE_MODE=passthrough) ---------------------------
+
+// TestPassthrough_TagReachesUpstreamVerbatim: the supplied project IS the
+// upstream containerTag, including forms enforced mode would reject outright,
+// and empty still becomes "default" so the required field is never blank.
+func TestPassthrough_TagReachesUpstreamVerbatim(t *testing.T) {
+	stub := &smStub{responses: map[string]stubResp{
+		"POST /v4/memories": {status: 201, body: `{"documentId":"d1","memories":[{"id":"m1","memory":"x","isStatic":false,"createdAt":"2026-01-01","forgetAfter":null,"forgetReason":null,"metadata":null}]}`},
+		"POST /v4/search":   {status: 200, body: `{"results":[],"total":0,"timing":1}`},
+	}}
+	c := newPassthroughClient(t, stub, "")
+
+	if _, err := c.AddMemories(context.Background(), "team:x", []NewMemory{{Content: "x"}}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if tag := bodyJSON(t, stub.reqs[0])["containerTag"]; tag != "team:x" {
+		t.Fatalf("expected the supplied tag verbatim, got %v", tag)
+	}
+
+	if _, err := c.Search(context.Background(), "", "q", nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if tag := bodyJSON(t, stub.reqs[1])["containerTag"]; tag != "default" {
+		t.Fatalf("empty project must still resolve to %q, got %v", "default", tag)
+	}
+}
+
+// TestPassthrough_ListForwardsEverything: no gateway-side filter, so untagged
+// and foreign-tagged documents both survive and upstream's total is forwarded.
+func TestPassthrough_ListForwardsEverything(t *testing.T) {
+	page := `{"memories":[
+		{"id":"d-untagged","status":"done","type":"text","createdAt":"c","updatedAt":"u","customId":null,"connectionId":null,"filepath":null,"metadata":null,"summary":null,"title":"Ghost"},
+		{"id":"d-foreign","containerTags":["user:alice:repo_a"],"status":"done","type":"text","createdAt":"c","updatedAt":"u","customId":null,"connectionId":null,"filepath":null,"metadata":null,"summary":null,"title":"Hers"}
+	],"pagination":{"currentPage":1,"limit":50,"totalItems":340,"totalPages":7}}`
+	stub := &smStub{responses: map[string]stubResp{
+		"POST /v3/documents/list": {status: 200, body: page},
+	}}
+	c := newPassthroughClient(t, stub, "sondre")
+
+	out, err := c.ListDocuments(context.Background(), "", nil, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out.Count != 2 || len(out.Documents) != 2 {
+		t.Fatalf("expected both documents, got %+v", out)
+	}
+	if out.Documents[0].ID != "d-untagged" || len(out.Documents[0].Tags) != 0 {
+		t.Fatalf("untagged document must survive with no tags: %+v", out.Documents[0])
+	}
+	if out.Documents[1].Tags[0] != "user:alice:repo_a" {
+		t.Fatalf("foreign tag must be forwarded verbatim, got %v", out.Documents[1].Tags)
+	}
+	if out.Total == nil || *out.Total != 340 {
+		t.Fatalf("upstream total must be forwarded in passthrough, got %v", out.Total)
+	}
+}
+
+// TestPassthrough_GetReturnsTagsNotJustDocument: fetchDocument hands back the
+// document tag-less, so skipping the ownership check without re-attaching the
+// tags would silently ship an empty tag list.
+func TestPassthrough_GetReturnsTagsNotJustDocument(t *testing.T) {
+	stub := &smStub{responses: map[string]stubResp{
+		"GET /v3/documents/doc1": {status: 200, body: docJSON("doc1", "user:alice:repo_a", "platform:shared")},
+	}}
+	c := newPassthroughClient(t, stub, "")
+
+	doc, err := c.GetDocument(context.Background(), "doc1")
+	if err != nil {
+		t.Fatalf("a foreign-tagged document must be readable in passthrough: %v", err)
+	}
+	if len(doc.Tags) != 2 || doc.Tags[0] != "user:alice:repo_a" || doc.Tags[1] != "platform:shared" {
+		t.Fatalf("expected both upstream tags verbatim, got %v", doc.Tags)
+	}
+	if doc.Content != "body of doc1" {
+		t.Fatalf("content missing: %+v", doc)
+	}
+}
+
+// TestPassthrough_DeleteSkipsPreFetch: only the DELETE route is registered, so
+// a pre-fetch GET would 404 and fail the call. Exactly one recorded request
+// also means exactly one audit event.
+func TestPassthrough_DeleteSkipsPreFetch(t *testing.T) {
+	stub := &smStub{responses: map[string]stubResp{
+		"DELETE /v3/documents/doc1": {status: 200, body: `{}`},
+	}}
+	c := newPassthroughClient(t, stub, "")
+
+	out, err := c.DeleteDocument(context.Background(), "doc1")
+	if err != nil || !out.Deleted {
+		t.Fatalf("unexpected: %+v, %v", out, err)
+	}
+	if len(stub.reqs) != 1 || stub.reqs[0].method != http.MethodDelete {
+		t.Fatalf("expected exactly one DELETE and no pre-fetch GET, got %+v", stub.reqs)
+	}
+}
+
+// TestPassthrough_EnforcedPayloadUnchanged: the DTO gained a Total field for
+// passthrough; enforced-mode JSON must be byte-identical to what it was.
+func TestPassthrough_EnforcedPayloadUnchanged(t *testing.T) {
+	stub := &smStub{responses: map[string]stubResp{
+		"POST /v3/documents/list": {status: 200, body: `{"memories":[],"pagination":{"currentPage":1,"limit":50,"totalItems":340,"totalPages":7}}`},
+	}}
+	c := newClient(t, stub, "sondre")
+
+	out, err := c.ListDocuments(context.Background(), "", nil, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	raw, _ := json.Marshal(out)
+	if strings.Contains(string(raw), "total") {
+		t.Fatalf("enforced mode must not gain a total field: %s", raw)
 	}
 }

@@ -39,10 +39,12 @@ func (c *Client) AddDocument(ctx context.Context, project, content, customID str
 
 // ListDocuments pages through documents visible to the caller. The request
 // carries the resolved tag in the (deprecated, possibly upstream-ignored)
-// containerTags filter purely to reduce over-fetch; THE RESPONSE FILTER IS THE
-// TRUST BOUNDARY — every item's tags are intersected with the caller's
-// allowed set, items without tags are dropped (fail closed), and upstream
-// totals are never forwarded (design doc §6). Pages can therefore be ragged.
+// containerTags filter purely to reduce over-fetch; in enforced mode THE
+// RESPONSE FILTER IS THE TRUST BOUNDARY — every item's tags are intersected
+// with the caller's allowed set, items without tags are dropped (fail closed),
+// and upstream totals are never forwarded (design doc §6). Pages can therefore
+// be ragged. In passthrough mode there is no boundary to enforce: the page is
+// forwarded as upstream returned it, untagged documents included.
 func (c *Client) ListDocuments(ctx context.Context, project string, page, limit *int) (*DocumentList, error) {
 	cl, err := c.begin("list_documents", project, scope.Read)
 	if err != nil {
@@ -77,10 +79,19 @@ func (c *Client) ListDocuments(ctx context.Context, project string, page, limit 
 		Page:      int(resp.JSON200.Pagination.CurrentPage),
 		HasMore:   resp.JSON200.Pagination.CurrentPage < resp.JSON200.Pagination.TotalPages,
 	}
+	passthrough := c.scope.Passthrough()
+	if passthrough {
+		// Safe to forward here and only here: nothing was filtered out, so the
+		// total counts exactly the documents this caller can already list.
+		total := int(resp.JSON200.Pagination.TotalItems)
+		out.Total = &total
+	}
 	for _, d := range resp.JSON200.Memories {
-		visible := c.visibleTags(deref(d.ContainerTags))
-		if len(visible) == 0 {
-			continue
+		tags := deref(d.ContainerTags)
+		if !passthrough {
+			if tags = c.visibleTags(tags); len(tags) == 0 {
+				continue
+			}
 		}
 		out.Documents = append(out.Documents, Document{
 			ID:        d.Id,
@@ -89,7 +100,7 @@ func (c *Client) ListDocuments(ctx context.Context, project string, page, limit 
 			Summary:   deref(d.Summary),
 			Type:      string(d.Type),
 			Status:    string(d.Status),
-			Tags:      visible,
+			Tags:      tags,
 			URL:       deref(d.Url),
 			CreatedAt: d.CreatedAt,
 			UpdatedAt: d.UpdatedAt,
@@ -114,6 +125,14 @@ func (c *Client) GetDocument(ctx context.Context, id string) (*Document, error) 
 	if err != nil {
 		return nil, err
 	}
+	if c.scope.Passthrough() {
+		// fetchDocument deliberately returns the document tag-less, so the
+		// ownership check cannot be skipped by accident. Skipping it here
+		// means putting the tags back — dropping this line ships every
+		// passthrough document with an empty tag list.
+		doc.Tags = tags
+		return doc, nil
+	}
 	visible := c.visibleTags(tags)
 	if len(visible) == 0 {
 		return nil, fmt.Errorf("document %q: %w", id, ErrNotOwner)
@@ -122,16 +141,21 @@ func (c *Client) GetDocument(ctx context.Context, id string) (*Document, error) 
 	return doc, nil
 }
 
-// DeleteDocument deletes a document by ID after a fetch-then-check ownership
-// gate: the delete is sent only when one of the document's tags is WRITABLE
-// by the caller (a shared tag can be readable but not writable). Never expose
-// a raw by-ID delete (design doc §5). Emits one audit event per upstream call
-// — two for a completed delete.
+// DeleteDocument deletes a document by ID. In enforced mode it first runs a
+// fetch-then-check ownership gate: the delete is sent only when one of the
+// document's tags is WRITABLE by the caller (a shared tag can be readable but
+// not writable). Never expose a raw by-ID delete in that mode (design doc §5).
+// Emits one audit event per upstream call — two for a completed enforced
+// delete, one in passthrough, where there is no ownership to establish and the
+// pre-fetch would be a wasted round trip.
 func (c *Client) DeleteDocument(ctx context.Context, id string) (*DeleteDocumentResult, error) {
 	if id == "" {
 		return nil, errors.New("document id is required (find it via supermemory_list_documents)")
 	}
 	cl := call{op: "delete_document", docID: id}
+	if c.scope.Passthrough() {
+		return c.deleteByID(ctx, cl, id)
+	}
 	_, tags, err := c.fetchDocument(ctx, cl, id)
 	if err != nil {
 		return nil, err
@@ -144,6 +168,13 @@ func (c *Client) DeleteDocument(ctx context.Context, id string) (*DeleteDocument
 		}
 		return nil, fmt.Errorf("document %q: %w", id, ErrNotOwner)
 	}
+	return c.deleteByID(ctx, cl, id)
+}
+
+// deleteByID sends the unconditional by-ID DELETE. It is reached only after
+// the ownership gate above, or directly in passthrough mode where there is no
+// gate to run.
+func (c *Client) deleteByID(ctx context.Context, cl call, id string) (*DeleteDocumentResult, error) {
 	resp, err := c.inner.DeleteV3DocumentsByIdWithResponse(ctx, id)
 	if err != nil {
 		c.audit(cl, 0)
