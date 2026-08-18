@@ -15,6 +15,11 @@ var upstreamTagRe = regexp.MustCompile(`^[a-zA-Z0-9_:-]{1,100}$`)
 // in a tool result, not a place for whole documents.
 const maxDescriptionLen = 500
 
+// repoPrefix is the steering-text convention for repository buckets
+// (repo_<reponame>). Reserving it for aliases keeps an operator from creating
+// a shared bucket that shadows every user's private repo bucket.
+const repoPrefix = "repo_"
+
 // SharedTag is one entry of the deploy-time shared-tag allowlist (design doc
 // §7): clients address it by Alias, upstream stores it under Tag, and the
 // access lists say who may read and write it. Cross-user memory is deliberate,
@@ -70,6 +75,10 @@ func ValidateShared(tags []SharedTag) error {
 	for i, st := range tags {
 		if !suppliedTagRe.MatchString(st.Alias) {
 			return fmt.Errorf("shared tag %d: alias %q must match %s", i, st.Alias, suppliedTagRe)
+		}
+		if strings.HasPrefix(st.Alias, repoPrefix) {
+			return fmt.Errorf("shared tag %d: alias %q must not start with %q (reserved for repository buckets)",
+				i, st.Alias, repoPrefix)
 		}
 		if seen[st.Alias] {
 			return fmt.Errorf("shared tag %d: duplicate alias %q", i, st.Alias)

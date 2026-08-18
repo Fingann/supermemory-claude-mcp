@@ -20,7 +20,7 @@ func registerMemoryTools(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "supermemory_add_memories",
 		Title:       "Add memories",
-		Description: "Store one or more memories in a project: small, self-contained facts worth recalling later (preferences, decisions and their why, conventions). Store durable facts proactively as you learn them; never store secrets. Route by audience — personal facts to the default bucket (omit project), repository facts to the repository name, team facts only to a shared bucket from supermemory_list_projects. For larger content or URLs use supermemory_add_document instead. Processing is asynchronous: entries are returned immediately but become searchable only once ingestion completes.",
+		Description: "Store one or more memories in a project: small, self-contained facts worth recalling later (preferences, decisions and their why, conventions). Store durable facts proactively as you learn them; never store secrets. Route by audience — personal facts to the default bucket (omit project), repository facts to repo_<repository-name>, team facts only to a shared bucket from supermemory_list_projects. For larger content or URLs use supermemory_add_document instead. Processing is asynchronous: entries are returned immediately but become searchable only once ingestion completes.",
 	}, d.addMemories)
 
 	mcp.AddTool(s, &mcp.Tool{

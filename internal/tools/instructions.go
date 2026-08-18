@@ -16,15 +16,15 @@ const introParagraph = `supermemory-mcp is a persistent memory layer shared by y
 
 // scopingEnforced describes the per-user namespacing the LLM can rely on,
 // plus the bucket taxonomy that keeps independent sessions converging on the
-// same names: personal → default, repo → repository name, team → discovered
-// shared aliases only.
-const scopingEnforced = `Scoping: every tool takes an optional "project". Route by audience: omit it for personal facts about the user (their default space); when working in a repository, pass the repository name (letters/digits/_/-, no ':'); store team knowledge only in a shared project listed by supermemory_list_projects — an invented name creates a private space, not a shared one. Data is auto-scoped to YOUR identity — you cannot see or touch other users' spaces, and tags in responses are already display-form. Shared projects may be read-only for you — a write can fail with "read-only access" while reads still work.`
+// same names: personal → default, repo → repo_<reponame> (prefixed so a repo
+// can never collide with a team bucket), team → discovered shared aliases only.
+const scopingEnforced = `Scoping: every tool takes an optional "project". Route by audience: omit it for personal facts about the user (their default space); when working in a repository, pass repo_<repository-name>, e.g. repo_supermemory-mcp (letters/digits/_/-, no ':'); store team knowledge only in a shared project listed by supermemory_list_projects — an invented name creates a private space, not a shared one. Data is auto-scoped to YOUR identity — you cannot see or touch other users' spaces, and tags in responses are already display-form. Shared projects may be read-only for you — a write can fail with "read-only access" while reads still work.`
 
 // scopingPassthrough must not imply privacy the deployment does not provide:
 // every caller addresses the same flat tag space.
 //
 //nolint:gosec // G101: "Passthrough" matches gosec's credential-name heuristic; this is LLM-facing prose, not a secret.
-const scopingPassthrough = `Scoping: every tool takes an optional "project", which is used directly as the supermemory container tag. Omit it for the shared "default" space; pass a tag name (up to 100 characters of letters, digits, ':', '.', '_' or '-') to keep per-project memory, e.g. the repo name — reuse a tag from supermemory_list_projects before inventing one. There is NO per-user isolation on this server: every caller reads and writes the same tags, and listings include documents stored by anyone. Treat everything here as visible to the whole team and never promise privacy for it.`
+const scopingPassthrough = `Scoping: every tool takes an optional "project", which is used directly as the supermemory container tag. Omit it for the shared "default" space; pass a tag name (up to 100 characters of letters, digits, ':', '.', '_' or '-') to keep per-project memory — repo_<repository-name> when working in a repository (the prefix keeps repos from colliding with team buckets); reuse a tag from supermemory_list_projects before inventing one. There is NO per-user isolation on this server: every caller reads and writes the same tags, and listings include documents stored by anyone. Treat everything here as visible to the whole team and never promise privacy for it.`
 
 // bodyParagraphs are the mode-independent usage notes.
 const bodyParagraphs = `Memories vs documents: supermemory_add_memories stores small entity-centric facts ("Sondre prefers table-driven tests"; isStatic=true for permanent traits). supermemory_add_document ingests larger content (plaintext or a URL) and extracts memories from it.

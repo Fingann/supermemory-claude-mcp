@@ -56,9 +56,12 @@ Shared projects are configured aliases (see `SHARED_TAGS`, enforced only).
 
 The tool descriptions teach LLMs a three-way bucket taxonomy so independent
 sessions converge on the same names: personal facts → the default bucket (omit
-`project`), repo facts → the repository name, team facts → a shared bucket
-discovered via `supermemory_list_projects` (never invented — in enforced mode
-an invented "team" name silently creates a private bucket).
+`project`), repo facts → `repo_<reponame>` (the prefix keeps a repo named
+`infrastructure` from colliding with a team bucket of the same name; `SHARED_TAGS`
+aliases starting with `repo_` are rejected at startup to keep the namespace
+reserved), team facts → a shared bucket discovered via
+`supermemory_list_projects` (never invented — in enforced mode an invented
+"team" name silently creates a private bucket).
 Memory `update`/`delete` deliberately expose only `id` — the upstream
 exact-content-match alternative is a footgun on destructive ops.
 
@@ -99,48 +102,46 @@ a warning that `/mcp` is open.
 
 | Var | Required | Default | Notes |
 |---|---|---|---|
-| `SUPERMEMORY_BASE_URL` | yes | — | e.g. `http://localhost:6767` |
+| `SUPERMEMORY_BASE_URL` | no | `http://localhost:6767` | the self-hosted supermemory-server default |
 | `SUPERMEMORY_API_KEY` | yes | — | the instance master key; never leaves the gateway |
 | `AUTH_MODE` | no | `none` | `none` / `api` / `sso`; see [Modes](#modes) |
 | `SCOPE_MODE` | no | `passthrough` | `passthrough` / `enforced`; `enforced` requires `AUTH_MODE=api` |
 | `AUTH_TOKENS` | iff `AUTH_MODE=api` | — | `userid=token,userid=token`; user IDs `[a-z0-9_-]{1,36}`. Rejected when `AUTH_MODE=none` |
 | `SHARED_TAGS` | no | none | JSON array, see `.env.example`; validated at load; optional per-tag `description` (≤500 chars) is the purpose line shown by `supermemory_list_projects`. `SCOPE_MODE=enforced` only |
 | `SUPERMEMORY_HTTP_TIMEOUT` | no | `15s` | Go duration |
-| `HTTP_ADDR` | no | `:8080` | |
+| `HTTP_ADDR` | no | `:6768` | |
 | `MCP_NAME` / `MCP_VERSION` | no | `supermemory-mcp` / `0.1.0` | |
 | `LOG_LEVEL` / `LOG_FORMAT` | no | `info` / `json` | |
 | `ENV` | no | `dev` | |
 
 ## Run & smoke test
 
-The default run needs no tokens:
+The default run needs no tokens (upstream defaults to `http://localhost:6767`):
 
 ```sh
-SUPERMEMORY_BASE_URL=http://localhost:6767 \
 SUPERMEMORY_API_KEY=<master-key> \
 go run ./cmd/server
 # logs: auth_mode=none scope_mode=passthrough + "authentication is DISABLED"
 
-curl -s localhost:8080/healthz                      # 200 ok
-curl -s -X POST localhost:8080/mcp \
+curl -s localhost:6768/healthz                      # 200 ok
+curl -s -X POST localhost:6768/mcp \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}'
 ```
 
-Point an MCP client at `http://localhost:8080/mcp` (no auth header), add a
+Point an MCP client at `http://localhost:6768/mcp` (no auth header), add a
 memory with `project: "whatever:tag"`, and confirm the audit line shows
 `resolved_tag=whatever:tag passthrough=true`.
 
 The isolating configuration, with auth:
 
 ```sh
-SUPERMEMORY_BASE_URL=http://localhost:6767 \
 SUPERMEMORY_API_KEY=<master-key> \
 AUTH_MODE=api SCOPE_MODE=enforced AUTH_TOKENS=sondre=devtoken \
 go run ./cmd/server
 
-curl -s -o /dev/null -w '%{http_code}\n' -X POST localhost:8080/mcp  # 401 without a token
-curl -s -X POST localhost:8080/mcp \
+curl -s -o /dev/null -w '%{http_code}\n' -X POST localhost:6768/mcp  # 401 without a token
+curl -s -X POST localhost:6768/mcp \
   -H 'Authorization: Bearer devtoken' \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}'

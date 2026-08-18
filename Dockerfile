@@ -21,5 +21,5 @@ WORKDIR /
 # matching pre-built binary via TARGETARCH. No target-arch code runs at build.
 COPY --from=build /out/$TARGETARCH/supermemory-mcp /supermemory-mcp
 USER nonroot:nonroot
-EXPOSE 8080
+EXPOSE 6768
 ENTRYPOINT ["/supermemory-mcp"]

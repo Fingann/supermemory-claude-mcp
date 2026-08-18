@@ -39,7 +39,7 @@ func TestLoad_HappyPathDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.HTTP.Addr != ":8080" {
+	if cfg.HTTP.Addr != ":6768" {
 		t.Fatalf("unexpected addr default: %s", cfg.HTTP.Addr)
 	}
 	if cfg.MCP.Name != "supermemory-mcp" {
@@ -135,8 +135,23 @@ func TestLoad_Modes_Matrix(t *testing.T) {
 	}
 }
 
+// TestLoad_BaseURLDefault pins the self-hosted supermemory-server default, so
+// a bare local run needs only the API key.
+func TestLoad_BaseURLDefault(t *testing.T) {
+	setUpstreamEnv(t)
+	t.Setenv("SUPERMEMORY_BASE_URL", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Supermemory.BaseURL != "http://localhost:6767" {
+		t.Fatalf("expected default base URL http://localhost:6767, got %q", cfg.Supermemory.BaseURL)
+	}
+}
+
 func TestLoad_RequiredFields(t *testing.T) {
-	for _, missing := range []string{"SUPERMEMORY_BASE_URL", "SUPERMEMORY_API_KEY", "AUTH_TOKENS"} {
+	for _, missing := range []string{"SUPERMEMORY_API_KEY", "AUTH_TOKENS"} {
 		t.Run(missing, func(t *testing.T) {
 			setRequiredEnv(t)
 			t.Setenv(missing, "")
@@ -252,6 +267,7 @@ func TestLoad_SharedTags_ErrorsCiteIndexAndField(t *testing.T) {
 		{"bad access value", `[{"alias":"a","tag":"t","read":"everyone"}]`, []string{"entry 0", "read", "everyone"}},
 		{"user prefixed tag", `[{"alias":"ok","tag":"team:x","read":"all"},{"alias":"bad","tag":"user:sondre:leak","read":"all"}]`, []string{"shared tag 1", "user:"}},
 		{"bad alias", `[{"alias":"a:b","tag":"team:x","read":"all"}]`, []string{"alias"}},
+		{"repo-reserved alias", `[{"alias":"repo_infrastructure","tag":"team:infra","read":"all"}]`, []string{"shared tag 0", "repo_"}},
 		{"description over cap", `[{"alias":"ok","tag":"team:x","read":"all","description":"` + strings.Repeat("d", 501) + `"}]`, []string{"shared tag 0", "description", "max 500"}},
 	}
 	for _, tt := range tests {

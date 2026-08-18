@@ -330,6 +330,7 @@ func TestValidateShared(t *testing.T) {
 		{name: "duplicate alias", tags: []SharedTag{valid, {Alias: "ok", Tag: "team:ok2"}}, wantSub: "duplicate"},
 		{name: "tag bad charset", tags: []SharedTag{{Alias: "ok", Tag: "team ok"}}, wantSub: "tag"},
 		{name: "tag with user prefix", tags: []SharedTag{{Alias: "ok", Tag: "user:sondre:leak"}}, wantSub: "user:"},
+		{name: "alias with repo prefix", tags: []SharedTag{{Alias: "repo_infrastructure", Tag: "team:infra", Read: AccessList{All: true}}}, wantSub: "repo_"},
 		{name: "bad user id in acl", tags: []SharedTag{{Alias: "ok", Tag: "team:ok", Write: AccessList{Users: []string{"Bad:Id"}}}}, wantSub: "user id"},
 		{name: "description too long", tags: []SharedTag{{Alias: "ok", Tag: "team:ok", Description: strings.Repeat("d", 501)}}, wantSub: "description"},
 		{name: "description at cap", tags: []SharedTag{{Alias: "ok", Tag: "team:ok", Read: AccessList{All: true}, Description: strings.Repeat("d", 500)}}},

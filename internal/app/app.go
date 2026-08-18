@@ -11,12 +11,37 @@ import (
 	"supermemory-mcp/internal/config"
 	"supermemory-mcp/internal/logging"
 	"supermemory-mcp/internal/mcpserver"
+	"supermemory-mcp/internal/upstream"
 	"syscall"
 	"time"
 )
 
 // shutdownTimeout bounds the graceful drain of in-flight requests on SIGINT/SIGTERM.
 const shutdownTimeout = 10 * time.Second
+
+// probeTimeout bounds the startup upstream probe; startup should never hang
+// on a slow upstream, so this is deliberately tighter than the per-call
+// SUPERMEMORY_HTTP_TIMEOUT.
+const probeTimeout = 5 * time.Second
+
+// probeUpstream runs the one-shot startup health check and logs the outcome.
+// Diagnostic only — the gateway serves regardless (see package upstream).
+func probeUpstream(cfg config.Config) {
+	res := upstream.Probe(context.Background(), cfg.Supermemory.BaseURL, cfg.Supermemory.APIKey, probeTimeout)
+	switch res.Status {
+	case upstream.StatusOK:
+		slog.Info("upstream reachable, credentials accepted", "upstream", cfg.Supermemory.BaseURL)
+	case upstream.StatusUnauthorized:
+		slog.Error("upstream rejected SUPERMEMORY_API_KEY — every tool call will fail until the key is fixed",
+			"upstream", cfg.Supermemory.BaseURL, "error", res.Err)
+	case upstream.StatusUnreachable:
+		slog.Warn("upstream unreachable at startup — serving anyway; tool calls will fail until it comes up",
+			"upstream", cfg.Supermemory.BaseURL, "error", res.Err)
+	case upstream.StatusUnexpected:
+		slog.Warn("upstream returned an unexpected response to the startup probe",
+			"upstream", cfg.Supermemory.BaseURL, "error", res.Err)
+	}
+}
 
 func Run() error {
 	cfg, err := config.Load()
@@ -39,6 +64,8 @@ func Run() error {
 		"auth_mode", cfg.Auth.Mode,
 		"scope_mode", cfg.ScopeMode,
 	)
+
+	probeUpstream(cfg)
 
 	mux := http.NewServeMux()
 	handler, err := mcpserver.NewHandler(cfg)

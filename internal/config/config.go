@@ -53,7 +53,8 @@ type MCPConfig struct {
 // is the instance's single master key: it never leaves the scoped client's
 // request editor and is never logged.
 type SupermemoryConfig struct {
-	// BaseURL is the supermemory-server base URL, e.g. http://localhost:6767.
+	// BaseURL is the supermemory-server base URL; defaults to the self-hosted
+	// default of http://localhost:6767.
 	BaseURL string
 	// APIKey is the master key attached to every upstream request.
 	//nolint:gosec // G117: this field intentionally holds the secret loaded from SUPERMEMORY_API_KEY; it is never serialized or logged.
@@ -99,22 +100,21 @@ func Load() (Config, error) {
 			Format: env("LOG_FORMAT", "json"),
 		},
 		HTTP: HTTPConfig{
-			Addr: env("HTTP_ADDR", ":8080"),
+			// One above the default supermemory-server port (6767), so the
+			// pair co-locates predictably on a dev box.
+			Addr: env("HTTP_ADDR", ":6768"),
 		},
 		MCP: MCPConfig{
 			Name:    env("MCP_NAME", "supermemory-mcp"),
 			Version: env("MCP_VERSION", "0.1.0"),
 		},
 		Supermemory: SupermemoryConfig{
-			BaseURL:     env("SUPERMEMORY_BASE_URL", ""),
+			BaseURL:     env("SUPERMEMORY_BASE_URL", "http://localhost:6767"),
 			APIKey:      env("SUPERMEMORY_API_KEY", ""),
 			HTTPTimeout: parseDuration(env("SUPERMEMORY_HTTP_TIMEOUT", ""), defaultHTTPTimeout),
 		},
 	}
 
-	if cfg.Supermemory.BaseURL == "" {
-		return Config{}, errors.New("SUPERMEMORY_BASE_URL is required")
-	}
 	if cfg.Supermemory.APIKey == "" {
 		return Config{}, errors.New("SUPERMEMORY_API_KEY is required")
 	}
