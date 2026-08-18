@@ -36,6 +36,8 @@ func Run() error {
 		"env", cfg.Env,
 		"log_level", cfg.Log.Level,
 		"upstream", cfg.Supermemory.BaseURL,
+		"auth_mode", cfg.Auth.Mode,
+		"scope_mode", cfg.ScopeMode,
 	)
 
 	mux := http.NewServeMux()
