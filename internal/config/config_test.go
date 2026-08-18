@@ -19,6 +19,32 @@ func setUpstreamEnv(t *testing.T) {
 	t.Setenv("AUTH_TOKENS", "")
 	t.Setenv("SHARED_TAGS", "")
 	t.Setenv("SUPERMEMORY_HTTP_TIMEOUT", "")
+	// The SSO block too: an OIDC_* value left in the developer's shell is now a
+	// startup ERROR under the default AUTH_MODE, which would fail every test
+	// here for a reason that has nothing to do with what it asserts.
+	for _, key := range ssoEnvKeys {
+		t.Setenv(key, "")
+	}
+}
+
+// ssoEnvKeys is every var the sso block reads, so tests can start from a known
+// state and enumerate the required ones.
+var ssoEnvKeys = []string{
+	"OIDC_ISSUER", "OIDC_AUDIENCE", "OIDC_USER_ID_CLAIM",
+	"MCP_RESOURCE_URL", "MCP_RESOURCE_METADATA_URL", "MCP_AUTHORIZATION_SERVERS",
+	"MCP_SCOPES", "MCP_SCOPES_SUPPORTED", "MCP_BEARER_METHODS",
+}
+
+// setSSOEnv is a minimal working AUTH_MODE=sso configuration: the four required
+// values and nothing else, so each test can vary one thing.
+func setSSOEnv(t *testing.T) {
+	t.Helper()
+	setUpstreamEnv(t)
+	t.Setenv("AUTH_MODE", "sso")
+	t.Setenv("OIDC_ISSUER", "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0")
+	t.Setenv("OIDC_AUDIENCE", "11111111-1111-1111-1111-111111111111")
+	t.Setenv("MCP_RESOURCE_URL", "https://supermemory-mcp.example.com/")
+	t.Setenv("MCP_RESOURCE_METADATA_URL", "https://supermemory-mcp.example.com/.well-known/oauth-protected-resource")
 }
 
 // setRequiredEnv is setUpstreamEnv plus a working static-token setup. It must
@@ -93,7 +119,9 @@ func TestLoad_Modes_Matrix(t *testing.T) {
 		{name: "api and enforced", authMode: "api", scopeMode: "enforced", tokens: "sondre=tok"},
 		{name: "api and passthrough", authMode: "api", scopeMode: "passthrough", tokens: "sondre=tok"},
 		{name: "bad auth mode", authMode: "basic", wantSub: `AUTH_MODE "basic": must be`},
-		{name: "sso reserved", authMode: "sso", wantSub: "not implemented yet"},
+		// sso is a real mode now, but an unconfigured one must still refuse to
+		// boot rather than come up with no verifier.
+		{name: "sso without oidc config", authMode: "sso", wantSub: "OIDC_ISSUER is required"},
 		{name: "bad scope mode", scopeMode: "strict", wantSub: `SCOPE_MODE "strict": must be`},
 		{name: "enforced without auth", scopeMode: "enforced", wantSub: "requires authentication"},
 		{name: "api without tokens", authMode: "api", wantSub: "AUTH_TOKENS is required"},
@@ -132,6 +160,220 @@ func TestLoad_Modes_Matrix(t *testing.T) {
 				t.Fatalf("expected error containing %q, got %v", tt.wantSub, err)
 			}
 		})
+	}
+}
+
+// TestLoad_SSO_Defaults pins what a deployment gets for free once it supplies
+// the four required values: the standard `sub` identity claim, one required
+// scope, and the issuer as its own authorization server.
+func TestLoad_SSO_Defaults(t *testing.T) {
+	setSSOEnv(t)
+	t.Setenv("SCOPE_MODE", "enforced")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Auth.Mode != AuthModeSSO || cfg.ScopeMode != scope.ModeEnforced {
+		t.Fatalf("unexpected modes: %q / %q", cfg.Auth.Mode, cfg.ScopeMode)
+	}
+	if cfg.OIDC.UserIDClaim != "sub" {
+		t.Errorf("expected the standard sub claim by default, got %q", cfg.OIDC.UserIDClaim)
+	}
+	if strings.Join(cfg.MCP.Scopes, ",") != "mcp.tools" {
+		t.Errorf("expected the default required scope, got %v", cfg.MCP.Scopes)
+	}
+	if strings.Join(cfg.Metadata.ScopesSupported, ",") != "mcp.tools" {
+		t.Errorf("advertised scopes must default to the required ones, got %v", cfg.Metadata.ScopesSupported)
+	}
+	if strings.Join(cfg.Metadata.AuthorizationServers, ",") != cfg.OIDC.Issuer {
+		t.Errorf("authorization servers must default to the issuer, got %v", cfg.Metadata.AuthorizationServers)
+	}
+	if strings.Join(cfg.Metadata.BearerMethodsSupported, ",") != "header" {
+		t.Errorf("expected the header bearer method, got %v", cfg.Metadata.BearerMethodsSupported)
+	}
+	if cfg.Auth.TokenToUser != nil {
+		t.Errorf("no static tokens may be parsed under sso, got %v", cfg.Auth.TokenToUser)
+	}
+}
+
+// TestLoad_SSO_ScopesSupportedDecoupledFromRequiredScopes: the scope value
+// VALIDATED on an inbound token and the one ADVERTISED to clients have to be
+// settable independently. Entra forces exactly this split — it emits the short
+// value in `scp`, but byte-compares the resource prefix in an authorize
+// request, so clients must be told the double-slash form.
+func TestLoad_SSO_ScopesSupportedDecoupledFromRequiredScopes(t *testing.T) {
+	setSSOEnv(t)
+	t.Setenv("MCP_SCOPES", "mcp.tools")
+	t.Setenv("MCP_SCOPES_SUPPORTED", "https://supermemory-mcp.example.com//mcp.tools")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Join(cfg.MCP.Scopes, ",") != "mcp.tools" {
+		t.Errorf("required scopes must stay the short form, got %v", cfg.MCP.Scopes)
+	}
+	if strings.Join(cfg.Metadata.ScopesSupported, ",") != "https://supermemory-mcp.example.com//mcp.tools" {
+		t.Errorf("advertised scopes must be the configured value verbatim, got %v", cfg.Metadata.ScopesSupported)
+	}
+}
+
+// TestLoad_SSO_MultiValuedSettings: the comma-separated settings must survive
+// whitespace, and drop empties rather than producing a "" scope that no token
+// can ever satisfy.
+func TestLoad_SSO_MultiValuedSettings(t *testing.T) {
+	setSSOEnv(t)
+	t.Setenv("MCP_SCOPES", " mcp.tools , mcp.admin ,")
+	t.Setenv("MCP_AUTHORIZATION_SERVERS", "https://a.example, https://b.example")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Join(cfg.MCP.Scopes, "|") != "mcp.tools|mcp.admin" {
+		t.Errorf("unexpected scopes: %v", cfg.MCP.Scopes)
+	}
+	if strings.Join(cfg.Metadata.AuthorizationServers, "|") != "https://a.example|https://b.example" {
+		t.Errorf("unexpected authorization servers: %v", cfg.Metadata.AuthorizationServers)
+	}
+}
+
+// TestLoad_SSO_Rejections covers every way an sso deployment can be
+// misconfigured. All of them must fail at startup: a gateway that comes up
+// without the verifier its operator intended is the one outcome worth failing
+// loudly to avoid.
+func TestLoad_SSO_Rejections(t *testing.T) {
+	tests := []struct {
+		name    string
+		setup   func(t *testing.T)
+		wantSub string
+	}{
+		{
+			name:    "missing issuer",
+			setup:   func(t *testing.T) { t.Setenv("OIDC_ISSUER", "") },
+			wantSub: "OIDC_ISSUER is required",
+		},
+		{
+			name:    "missing audience",
+			setup:   func(t *testing.T) { t.Setenv("OIDC_AUDIENCE", "") },
+			wantSub: "OIDC_AUDIENCE is required",
+		},
+		{
+			name:    "missing resource url",
+			setup:   func(t *testing.T) { t.Setenv("MCP_RESOURCE_URL", "") },
+			wantSub: "MCP_RESOURCE_URL is required",
+		},
+		{
+			name:    "missing resource metadata url",
+			setup:   func(t *testing.T) { t.Setenv("MCP_RESOURCE_METADATA_URL", "") },
+			wantSub: "MCP_RESOURCE_METADATA_URL is required",
+		},
+		{
+			// Discovery could never resolve these, so catching them at startup
+			// beats a first request that fails for an unrelated-looking reason.
+			name:    "issuer is not a URL",
+			setup:   func(t *testing.T) { t.Setenv("OIDC_ISSUER", "login.microsoftonline.com/tenant/v2.0") },
+			wantSub: "must be an absolute https URL",
+		},
+		{
+			name:    "issuer has no host",
+			setup:   func(t *testing.T) { t.Setenv("OIDC_ISSUER", "https:///v2.0") },
+			wantSub: "must be an absolute https URL",
+		},
+		{
+			// A second, unaudited way in — and one whose identities would sit in
+			// the same namespace as the provider's.
+			name:    "static tokens alongside sso",
+			setup:   func(t *testing.T) { t.Setenv("AUTH_TOKENS", "sondre=devtoken") },
+			wantSub: `AUTH_TOKENS is set but AUTH_MODE is "sso"`,
+		},
+		{
+			name:    "identity claim explicitly blanked",
+			setup:   func(t *testing.T) { t.Setenv("OIDC_USER_ID_CLAIM", " ") },
+			wantSub: "", // whitespace is an unset value everywhere in this loader
+		},
+		{
+			name:    "no usable scope values",
+			setup:   func(t *testing.T) { t.Setenv("MCP_SCOPES", " , ") },
+			wantSub: "MCP_SCOPES contained no usable scope",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setSSOEnv(t)
+			tt.setup(t)
+
+			_, err := Load()
+			if tt.wantSub == "" {
+				if err != nil {
+					t.Fatalf("expected a valid configuration, got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantSub) {
+				t.Fatalf("expected error containing %q, got %v", tt.wantSub, err)
+			}
+		})
+	}
+}
+
+// TestLoad_OIDCConfigWithoutSSOMode is the mirror of the AUTH_TOKENS fail-loud
+// rule: identity-provider settings present while some other mode is selected
+// means the operator meant to enable SSO. Serving open (or with dev tokens)
+// instead would be the wrong reading of that intent.
+func TestLoad_OIDCConfigWithoutSSOMode(t *testing.T) {
+	for _, mode := range []string{"", "api"} {
+		for _, key := range []string{"OIDC_ISSUER", "OIDC_AUDIENCE"} {
+			t.Run(mode+"/"+key, func(t *testing.T) {
+				if mode == "api" {
+					setRequiredEnv(t)
+				} else {
+					setUpstreamEnv(t)
+				}
+				t.Setenv(key, "https://login.microsoftonline.com/tenant/v2.0")
+
+				_, err := Load()
+				if err == nil || !strings.Contains(err.Error(), key+" is set but AUTH_MODE is") {
+					t.Fatalf("expected a rejection naming %s, got %v", key, err)
+				}
+			})
+		}
+	}
+}
+
+// TestLoad_NonSSOModesLeaveTheOIDCBlockZero: no other mode may read a
+// half-populated verifier or publish metadata for an authorization server it
+// does not have.
+func TestLoad_NonSSOModesLeaveTheOIDCBlockZero(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("MCP_RESOURCE_URL", "https://supermemory-mcp.example.com/")
+	t.Setenv("MCP_SCOPES", "mcp.tools")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.OIDC != (OIDCConfig{}) {
+		t.Errorf("expected a zero OIDC block under api, got %+v", cfg.OIDC)
+	}
+	if cfg.Metadata.ResourceURL != "" || len(cfg.Metadata.ScopesSupported) != 0 {
+		t.Errorf("expected zero protected-resource metadata under api, got %+v", cfg.Metadata)
+	}
+	if len(cfg.MCP.Scopes) != 0 {
+		t.Errorf("no mode but sso validates scopes; expected none, got %v", cfg.MCP.Scopes)
+	}
+}
+
+// TestLoad_EnforcedWithoutAuthRecommendsSSO: the error an operator is most
+// likely to hit must point at the production mode, not only at the dev one.
+func TestLoad_EnforcedWithoutAuthRecommendsSSO(t *testing.T) {
+	setUpstreamEnv(t)
+	t.Setenv("SCOPE_MODE", "enforced")
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "AUTH_MODE=sso") {
+		t.Fatalf("expected the error to recommend AUTH_MODE=sso, got %v", err)
 	}
 }
 
