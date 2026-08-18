@@ -28,7 +28,7 @@ MCP client --bearer--> /mcp (StreamableHTTP, modelcontextprotocol/go-sdk)
   this). Injects resolved tags into typed request bodies, filters list
   responses, gates by-ID access via fetch-then-check, maps payloads to lean
   DTOs, and emits one audit event per upstream call.
-- `internal/tools` — the ten MCP tools; LLM-facing vocabulary (`project`,
+- `internal/tools` — the eleven MCP tools; LLM-facing vocabulary (`project`,
   never `containerTag`), error-to-prose mapping, per-call summary log.
 - `internal/smclient` — oapi-codegen output; never hand-edited.
 
@@ -46,12 +46,19 @@ MCP client --bearer--> /mcp (StreamableHTTP, modelcontextprotocol/go-sdk)
 | `supermemory_list_documents` | `POST /v3/documents/list` | read-only, response-filtered |
 | `supermemory_get_document` | `GET /v3/documents/{id}` | read-only, ownership-checked |
 | `supermemory_delete_document` | `DELETE /v3/documents/{id}` | destructive, fetch-then-check |
+| `supermemory_list_projects` | `GET /v3/container-tags/list` | read-only, response-filtered |
 
 Every tool takes an optional `project`; omitted means the `default` space. What
 a project *means* depends on `SCOPE_MODE`: enforced accepts 1–60 chars of
 `[a-zA-Z0-9_-]` and namespaces it under the caller, passthrough accepts 1–100
 chars of `[a-zA-Z0-9:._-]` and uses it as the upstream container tag directly.
 Shared projects are configured aliases (see `SHARED_TAGS`, enforced only).
+
+The tool descriptions teach LLMs a three-way bucket taxonomy so independent
+sessions converge on the same names: personal facts → the default bucket (omit
+`project`), repo facts → the repository name, team facts → a shared bucket
+discovered via `supermemory_list_projects` (never invented — in enforced mode
+an invented "team" name silently creates a private bucket).
 Memory `update`/`delete` deliberately expose only `id` — the upstream
 exact-content-match alternative is a footgun on destructive ops.
 
@@ -97,7 +104,7 @@ a warning that `/mcp` is open.
 | `AUTH_MODE` | no | `none` | `none` / `api` / `sso`; see [Modes](#modes) |
 | `SCOPE_MODE` | no | `passthrough` | `passthrough` / `enforced`; `enforced` requires `AUTH_MODE=api` |
 | `AUTH_TOKENS` | iff `AUTH_MODE=api` | — | `userid=token,userid=token`; user IDs `[a-z0-9_-]{1,36}`. Rejected when `AUTH_MODE=none` |
-| `SHARED_TAGS` | no | none | JSON array, see `.env.example`; validated at load. `SCOPE_MODE=enforced` only |
+| `SHARED_TAGS` | no | none | JSON array, see `.env.example`; validated at load; optional per-tag `description` (≤500 chars) is the purpose line shown by `supermemory_list_projects`. `SCOPE_MODE=enforced` only |
 | `SUPERMEMORY_HTTP_TIMEOUT` | no | `15s` | Go duration |
 | `HTTP_ADDR` | no | `:8080` | |
 | `MCP_NAME` / `MCP_VERSION` | no | `supermemory-mcp` / `0.1.0` | |
@@ -181,7 +188,7 @@ supermemory-server upgrade:
 
 ### Passthrough-mode divergences
 
-`SCOPE_MODE=passthrough` keeps the same ten tools and the same `project`
+`SCOPE_MODE=passthrough` keeps the same eleven tools and the same `project`
 vocabulary, but:
 
 - The project is still **validated** (1–100 chars of `[a-zA-Z0-9:._-]`, matching

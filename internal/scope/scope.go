@@ -228,3 +228,38 @@ func (s Scope) Display(finalTag string) string {
 	}
 	return finalTag
 }
+
+// Owns reports whether a final upstream tag lives in this user's personal
+// namespace (`user:<id>:...`) — as opposed to a shared tag they can merely
+// read. Callers use it to label buckets "personal" vs "shared".
+func (s Scope) Owns(finalTag string) bool {
+	if s.passthrough {
+		// A passthrough Scope can carry a real UserID (audit metadata under
+		// AUTH_MODE=api), but the mode has no ownership: gateway-written
+		// `user:<id>:*` tags are just tags here, not this caller's namespace.
+		return false
+	}
+	return strings.HasPrefix(finalTag, userPrefix+s.UserID+":")
+}
+
+// ReadableShared returns the shared allowlist entries this user may read, as
+// narrowed SharedView values (Writable precomputed) so the internal access
+// lists never leave the package. Empty in passthrough, which has no allowlist.
+func (s Scope) ReadableShared() []SharedView {
+	if s.passthrough {
+		return nil
+	}
+	var out []SharedView
+	for _, st := range s.shared {
+		if !st.Read.Allows(s.UserID) {
+			continue
+		}
+		out = append(out, SharedView{
+			Alias:       st.Alias,
+			Tag:         st.Tag,
+			Description: st.Description,
+			Writable:    st.Write.Allows(s.UserID),
+		})
+	}
+	return out
+}

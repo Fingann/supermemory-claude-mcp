@@ -20,3 +20,4 @@ output-options:
     - postV3DocumentsList
     - getV3DocumentsById
     - deleteV3DocumentsById
+    - getV3ContainerTagsList

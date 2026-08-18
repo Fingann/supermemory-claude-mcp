@@ -56,10 +56,11 @@ func (s *smStub) handler() http.HandlerFunc {
 // world-readable with sondre as sole writer.
 func testShared() []scope.SharedTag {
 	return []scope.SharedTag{{
-		Alias: "platform-shared",
-		Tag:   "platform:shared",
-		Read:  scope.AccessList{All: true},
-		Write: scope.AccessList{Users: []string{"sondre"}},
+		Alias:       "platform-shared",
+		Tag:         "platform:shared",
+		Read:        scope.AccessList{All: true},
+		Write:       scope.AccessList{Users: []string{"sondre"}},
+		Description: "team-wide platform knowledge",
 	}}
 }
 
@@ -529,6 +530,165 @@ func TestPassthrough_DeleteSkipsPreFetch(t *testing.T) {
 	}
 	if len(stub.reqs) != 1 || stub.reqs[0].method != http.MethodDelete {
 		t.Fatalf("expected exactly one DELETE and no pre-fetch GET, got %+v", stub.reqs)
+	}
+}
+
+// tagRowsJSON builds a GET /v3/container-tags/list body from (tag, memories,
+// documents) triples, with the required nullable fields populated.
+func tagRowsJSON(t *testing.T, rows ...tagRow) string {
+	t.Helper()
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, map[string]any{
+			"id": "sp_" + r.tag, "name": r.tag, "containerTag": r.tag,
+			"description": "topics of " + r.tag, "createdAt": "c", "updatedAt": "u",
+			"isExperimental": false, "isNova": false,
+			"memoryCount": r.mems, "documentCount": r.docs,
+			"lastActivityAt": "2026-08-01",
+		})
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("marshal tag rows: %v", err)
+	}
+	return string(b)
+}
+
+type tagRow struct {
+	tag        string
+	mems, docs int
+}
+
+// TestListProjects_FilterIsTheTrustBoundary mirrors the document-list test:
+// the endpoint has no filter parameters, so the full org-wide listing comes
+// back and the gateway filter is the only boundary — foreign namespaces and
+// unreadable shared tags are dropped, survivors are display-form and labeled,
+// Count is recomputed post-filter, and internal space IDs never leave.
+func TestListProjects_FilterIsTheTrustBoundary(t *testing.T) {
+	stub := &smStub{responses: map[string]stubResp{
+		"GET /v3/container-tags/list": {status: 200, body: tagRowsJSON(t,
+			tagRow{tag: "user:sondre:repo_a", mems: 2, docs: 1},
+			tagRow{tag: "user:sondre:default", mems: 5},
+			tagRow{tag: "user:alice:private", mems: 9, docs: 9},
+			tagRow{tag: "platform:shared", mems: 3},
+			tagRow{tag: "untagged-team-tag", mems: 1},
+		)},
+	}}
+	c := newClient(t, stub, "sondre")
+
+	out, err := c.ListProjects(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out.Count != 3 || len(out.Projects) != 3 {
+		t.Fatalf("expected exactly own+shared projects with post-filter count, got %+v", out)
+	}
+	repo := out.Projects[0]
+	if repo.Name != "repo_a" || repo.Kind != KindPersonal || repo.MemoryCount != 2 || repo.DocumentCount != 1 {
+		t.Fatalf("own project not display-form personal: %+v", repo)
+	}
+	if repo.Description != "topics of user:sondre:repo_a" || repo.LastActivity != "2026-08-01" {
+		t.Fatalf("upstream summary/activity not mapped: %+v", repo)
+	}
+	if def := out.Projects[1]; def.Name != "default" || def.Kind != KindPersonal || def.MemoryCount != 5 {
+		t.Fatalf("default bucket must appear as the real upstream row: %+v", def)
+	}
+	sh := out.Projects[2]
+	if sh.Name != "platform-shared" || sh.Kind != KindShared || sh.Access != AccessReadWrite {
+		t.Fatalf("shared project not labeled with alias+access: %+v", sh)
+	}
+	if sh.Purpose != "team-wide platform knowledge" {
+		t.Fatalf("operator purpose line missing: %+v", sh)
+	}
+	raw, _ := json.Marshal(out)
+	for _, leak := range []string{"alice", "untagged-team-tag", "sp_"} {
+		if strings.Contains(string(raw), leak) {
+			t.Fatalf("serialized listing leaks %q: %s", leak, raw)
+		}
+	}
+}
+
+// TestListProjects_UnwrittenSharedAndDefaultAreDiscoverable: a configured
+// shared bucket nobody has written to and the caller's untouched default
+// bucket must both appear (zero counts) — the taxonomy's buckets have to be
+// visible before their first write, or "reuse an existing bucket" points at an
+// incomplete list. Alice is read-only on the shared tag.
+func TestListProjects_UnwrittenSharedAndDefaultAreDiscoverable(t *testing.T) {
+	stub := &smStub{responses: map[string]stubResp{
+		"GET /v3/container-tags/list": {status: 200, body: tagRowsJSON(t,
+			tagRow{tag: "user:alice:repo_b", mems: 1},
+		)},
+	}}
+	c := newClient(t, stub, "alice")
+
+	out, err := c.ListProjects(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out.Count != 3 || len(out.Projects) != 3 {
+		t.Fatalf("expected repo_b + merged shared + synthetic default, got %+v", out)
+	}
+	sh := out.Projects[1]
+	if sh.Name != "platform-shared" || sh.Kind != KindShared || sh.Access != AccessRead {
+		t.Fatalf("unwritten shared bucket must be merged in read-only: %+v", sh)
+	}
+	if sh.Purpose != "team-wide platform knowledge" || sh.MemoryCount != 0 || sh.DocumentCount != 0 {
+		t.Fatalf("merged shared bucket must carry purpose and zero counts: %+v", sh)
+	}
+	if def := out.Projects[2]; def.Name != "default" || def.Kind != KindPersonal || def.MemoryCount != 0 {
+		t.Fatalf("synthetic default row missing or mislabeled: %+v", def)
+	}
+}
+
+// TestListProjects_NullableFieldsTolerated: description and lastActivityAt are
+// required-but-nullable upstream; nulls must map to omitted, not crash.
+func TestListProjects_NullableFieldsTolerated(t *testing.T) {
+	stub := &smStub{responses: map[string]stubResp{
+		"GET /v3/container-tags/list": {status: 200, body: `[{
+			"id":"sp_1","name":"d","containerTag":"user:sondre:default",
+			"description":null,"createdAt":"c","updatedAt":"u",
+			"isExperimental":false,"isNova":false,
+			"memoryCount":0,"documentCount":0,"lastActivityAt":null
+		}]`},
+	}}
+	c := newClient(t, stub, "sondre")
+
+	out, err := c.ListProjects(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if def := out.Projects[0]; def.Name != "default" || def.Description != "" || def.LastActivity != "" {
+		t.Fatalf("null upstream fields must map to empty, got %+v", out)
+	}
+}
+
+// TestPassthrough_ListProjectsForwardsEverything: no identity means no
+// filtering, no display rewriting, and no kind/access labels — plus the same
+// synthetic default when upstream has no such row.
+func TestPassthrough_ListProjectsForwardsEverything(t *testing.T) {
+	stub := &smStub{responses: map[string]stubResp{
+		"GET /v3/container-tags/list": {status: 200, body: tagRowsJSON(t,
+			tagRow{tag: "user:alice:private", mems: 9},
+			tagRow{tag: "platform:shared", mems: 3},
+		)},
+	}}
+	c := newPassthroughClient(t, stub, "")
+
+	out, err := c.ListProjects(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out.Count != 3 || len(out.Projects) != 3 {
+		t.Fatalf("expected both rows verbatim plus synthetic default, got %+v", out)
+	}
+	if p := out.Projects[0]; p.Name != "user:alice:private" || p.Kind != "" || p.Access != "" || p.Purpose != "" {
+		t.Fatalf("passthrough rows must be verbatim and unlabeled: %+v", p)
+	}
+	if p := out.Projects[1]; p.Name != "platform:shared" || p.Kind != "" {
+		t.Fatalf("shared upstream tag must not be aliased in passthrough: %+v", p)
+	}
+	if def := out.Projects[2]; def.Name != "default" || def.Kind != "" {
+		t.Fatalf("synthetic default must be unlabeled in passthrough: %+v", def)
 	}
 }
 

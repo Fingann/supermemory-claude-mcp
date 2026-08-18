@@ -229,14 +229,18 @@ func parseAuthTokens(raw string) (map[string]string, error) {
 
 // sharedTagJSON is the SHARED_TAGS wire shape:
 //
-//	[{"alias":"platform-shared","tag":"platform:shared","read":"all","write":["sondre"]}]
+//	[{"alias":"platform-shared","tag":"platform:shared","read":"all","write":["sondre"],
+//	  "description":"team-wide infrastructure knowledge"}]
 //
 // read/write accept "all", "none" (or omitted), or an array of user IDs.
+// description is the optional operator-authored purpose line surfaced to LLMs
+// by supermemory_list_projects.
 type sharedTagJSON struct {
-	Alias string          `json:"alias"`
-	Tag   string          `json:"tag"`
-	Read  json.RawMessage `json:"read"`
-	Write json.RawMessage `json:"write"`
+	Alias       string          `json:"alias"`
+	Tag         string          `json:"tag"`
+	Read        json.RawMessage `json:"read"`
+	Write       json.RawMessage `json:"write"`
+	Description string          `json:"description"`
 }
 
 // parseSharedTags parses and validates the SHARED_TAGS JSON array. Every error
@@ -260,7 +264,7 @@ func parseSharedTags(raw string) ([]scope.SharedTag, error) {
 		if err != nil {
 			return nil, fmt.Errorf("SHARED_TAGS entry %d (%s): field write: %w", i, e.Alias, err)
 		}
-		out = append(out, scope.SharedTag{Alias: e.Alias, Tag: e.Tag, Read: read, Write: write})
+		out = append(out, scope.SharedTag{Alias: e.Alias, Tag: e.Tag, Read: read, Write: write, Description: e.Description})
 	}
 	if err := scope.ValidateShared(out); err != nil {
 		return nil, fmt.Errorf("SHARED_TAGS: %w", err)

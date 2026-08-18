@@ -173,6 +173,57 @@ type DeleteDocumentResult struct {
 	Deleted bool   `json:"deleted"`
 }
 
+// ProjectList is the caller's visible projects (memory buckets). In enforced
+// mode the upstream listing is filtered in the gateway (the response-side
+// trust boundary), so Count is recomputed post-filter and upstream totals are
+// never forwarded — they could reveal other tenants' bucket volume.
+type ProjectList struct {
+	// Projects are the buckets the caller may read.
+	Projects []Project `json:"projects"`
+	// Count is the number of projects after filtering.
+	Count int `json:"count"`
+}
+
+// Project is one memory bucket visible to the caller. Name is the display
+// form (own prefix stripped, shared tags as their alias); the upstream space
+// ID is deliberately absent — it is not a valid `project` value and would only
+// tempt an LLM to pass it back.
+type Project struct {
+	// Name is the project name in display form — pass it as `project`.
+	Name string `json:"name"`
+	// Kind is "personal" or "shared"; set in enforced mode only.
+	Kind string `json:"kind,omitempty"`
+	// Access is the caller's level on a shared project: "read" or "read-write".
+	Access string `json:"access,omitempty"`
+	// Purpose is the operator-configured purpose line of a shared project.
+	Purpose string `json:"purpose,omitempty"`
+	// Description is upstream's auto-maintained summary of the bucket's
+	// recurring topics, refreshed on each ingestion.
+	Description string `json:"description,omitempty"`
+	// MemoryCount is the number of active memories in the bucket.
+	MemoryCount int `json:"memoryCount"`
+	// DocumentCount is the number of documents in the bucket.
+	DocumentCount int `json:"documentCount"`
+	// LastActivity is the most recent activity timestamp across the bucket.
+	LastActivity string `json:"lastActivityAt,omitempty"`
+}
+
+// The Project.Kind values (enforced mode only).
+const (
+	// KindPersonal marks a bucket in the caller's own namespace.
+	KindPersonal = "personal"
+	// KindShared marks an operator-configured team bucket.
+	KindShared = "shared"
+)
+
+// The Project.Access values (shared projects only).
+const (
+	// AccessRead marks a shared project the caller may only read.
+	AccessRead = "read"
+	// AccessReadWrite marks a shared project the caller may also write.
+	AccessReadWrite = "read-write"
+)
+
 // NewMemory is one memory to create.
 type NewMemory struct {
 	// Content is the memory text, e.g. "John prefers dark mode".

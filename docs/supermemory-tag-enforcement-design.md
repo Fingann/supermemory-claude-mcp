@@ -249,7 +249,10 @@ Minimum test set, run in CI against a disposable `supermemory-server` instance:
   release; regenerate the client and re-run the enforcement-matrix mapping on every
   server upgrade (endpoints have shifted between /v3 and /v4).
 - Verify whether local list endpoints support server-side tag filter parameters (to
-  reduce over-fetch before gateway-side filtering).
+  reduce over-fetch before gateway-side filtering). *Resolved for
+  `GET /v3/container-tags/list` (2026-08-18): the endpoint takes no filter
+  parameters at all, so full-fetch-then-filter is the only option there; still
+  open for the document/memory list endpoints.*
 - Decide retention/rotation for audit logs and whether they feed the existing SOC
   pipeline.
 - If Supermemory ships working scoped keys on the local binary in a future release,
@@ -285,13 +288,16 @@ tags, including the `user:<id>:<tag>` tags this gateway itself wrote in enforced
 mode. The `:` ban of rule 4 exists to keep the prefixing scheme unambiguous, and
 there is no prefixing scheme running here.
 
-Three behaviors in the scoped client are structurally different rather than
+Four behaviors in the scoped client are structurally different rather than
 merely differently-resolved, which is why the mode is threaded through instead
 of hidden behind a resolver: the §6 list filter is skipped (untagged and other
 callers' documents are returned, and upstream totals are forwarded because
-nothing was filtered out), the §5 by-ID ownership check on get is skipped, and
+nothing was filtered out), the §5 by-ID ownership check on get is skipped,
 the fetch-then-check pre-fetch before a by-ID delete is skipped entirely — one
-upstream round trip, one audit event.
+upstream round trip, one audit event — and the project listing
+(`GET /v3/container-tags/list`) is forwarded verbatim with no display
+rewriting and no personal/shared labeling, since kind and access only mean
+something when tags carry an identity.
 
 Audit logging (§8) is unchanged in shape. It gains `passthrough: true` so an
 unprefixed `resolved_tag` reads as expected rather than as a break in the

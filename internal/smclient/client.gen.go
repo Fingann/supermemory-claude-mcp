@@ -107,6 +107,45 @@ func (e FilterConditionNumericOperator) Valid() bool {
 	}
 }
 
+// Defines values for GetV3ContainerTagsList200JSONResponseBodyMergeStatus.
+const (
+	Source GetV3ContainerTagsList200JSONResponseBodyMergeStatus = "source"
+	Target GetV3ContainerTagsList200JSONResponseBodyMergeStatus = "target"
+)
+
+// Valid indicates whether the value is a known member of the GetV3ContainerTagsList200JSONResponseBodyMergeStatus enum.
+func (e GetV3ContainerTagsList200JSONResponseBodyMergeStatus) Valid() bool {
+	switch e {
+	case Source:
+		return true
+	case Target:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetV3ContainerTagsList200JSONResponseBodyVisibility.
+const (
+	Private  GetV3ContainerTagsList200JSONResponseBodyVisibility = "private"
+	Public   GetV3ContainerTagsList200JSONResponseBodyVisibility = "public"
+	Unlisted GetV3ContainerTagsList200JSONResponseBodyVisibility = "unlisted"
+)
+
+// Valid indicates whether the value is a known member of the GetV3ContainerTagsList200JSONResponseBodyVisibility enum.
+func (e GetV3ContainerTagsList200JSONResponseBodyVisibility) Valid() bool {
+	switch e {
+	case Private:
+		return true
+	case Public:
+		return true
+	case Unlisted:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PostV3DocumentsJSONBodyDreaming.
 const (
 	PostV3DocumentsJSONBodyDreamingDynamic PostV3DocumentsJSONBodyDreaming = "dynamic"
@@ -697,6 +736,12 @@ type QueryFilter1 struct {
 
 // bearerAuthContextKey is the context key for bearerAuth security scheme
 type bearerAuthContextKey string
+
+// GetV3ContainerTagsList200JSONResponseBodyMergeStatus defines parameters for GetV3ContainerTagsList.
+type GetV3ContainerTagsList200JSONResponseBodyMergeStatus string
+
+// GetV3ContainerTagsList200JSONResponseBodyVisibility defines parameters for GetV3ContainerTagsList.
+type GetV3ContainerTagsList200JSONResponseBodyVisibility string
 
 // PostV3DocumentsJSONBody defines parameters for PostV3Documents.
 type PostV3DocumentsJSONBody struct {
@@ -2784,6 +2829,9 @@ func WithRequestEditorFn(fn RequestEditorFn) ClientOption {
 
 // The interface specification for the client above.
 type ClientInterface interface {
+	// GetV3ContainerTagsList request
+	GetV3ContainerTagsList(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// PostV3DocumentsWithBody request with any body
 	PostV3DocumentsWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -2829,6 +2877,18 @@ type ClientInterface interface {
 	PostV4SearchWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	PostV4Search(ctx context.Context, body PostV4SearchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+}
+
+func (c *Client) GetV3ContainerTagsList(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetV3ContainerTagsListRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
 }
 
 func (c *Client) PostV3DocumentsWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -3045,6 +3105,33 @@ func (c *Client) PostV4Search(ctx context.Context, body PostV4SearchJSONRequestB
 		return nil, err
 	}
 	return c.Client.Do(req)
+}
+
+// NewGetV3ContainerTagsListRequest generates requests for GetV3ContainerTagsList
+func NewGetV3ContainerTagsListRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v3/container-tags/list")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
 }
 
 // NewPostV3DocumentsRequest calls the generic PostV3Documents builder with application/json body
@@ -3478,6 +3565,9 @@ func WithBaseURL(baseURL string) ClientOption {
 
 // ClientWithResponsesInterface is the interface specification for the client with responses above.
 type ClientWithResponsesInterface interface {
+	// GetV3ContainerTagsListWithResponse request
+	GetV3ContainerTagsListWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetV3ContainerTagsListResponse, error)
+
 	// PostV3DocumentsWithBodyWithResponse request with any body
 	PostV3DocumentsWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PostV3DocumentsResponse, error)
 
@@ -3523,6 +3613,86 @@ type ClientWithResponsesInterface interface {
 	PostV4SearchWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PostV4SearchResponse, error)
 
 	PostV4SearchWithResponse(ctx context.Context, body PostV4SearchJSONRequestBody, reqEditors ...RequestEditorFn) (*PostV4SearchResponse, error)
+}
+
+type GetV3ContainerTagsListResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *[]struct {
+		// ContainerTag Container tag identifier
+		ContainerTag string `json:"containerTag"`
+
+		// CreatedAt Creation timestamp
+		CreatedAt string `json:"createdAt"`
+
+		// Description Auto-maintained, keyword-dense summary of the container's recurring topics, refreshed on each ingestion. Use it to pick the right container tag to read from or write to.
+		Description *string `json:"description"`
+
+		// DocumentCount Number of documents linked to this container tag
+		DocumentCount float32 `json:"documentCount"`
+
+		// Emoji Emoji icon
+		Emoji *string `json:"emoji,omitempty"`
+
+		// Id Unique identifier of the space/container tag
+		Id string `json:"id"`
+
+		// IsExperimental Whether the space is in experimental mode
+		IsExperimental bool `json:"isExperimental"`
+
+		// IsNova Whether this is a Nova space (sm_project_* prefix)
+		IsNova bool `json:"isNova"`
+
+		// LastActivityAt Most recent activity timestamp across documents and memories
+		LastActivityAt *string `json:"lastActivityAt"`
+
+		// MemoryCount Number of active memory entries (latest, not forgotten) in this container tag
+		MemoryCount float32 `json:"memoryCount"`
+
+		// MergeId Active merge job identifier
+		MergeId *string `json:"mergeId,omitempty"`
+
+		// MergeStatus Whether this tag is involved in an active merge
+		MergeStatus *GetV3ContainerTagsList200JSONResponseBodyMergeStatus `json:"mergeStatus,omitempty"`
+
+		// MergeTargetTag Target tag for an active source-tag merge
+		MergeTargetTag *string `json:"mergeTargetTag,omitempty"`
+
+		// Name Display name
+		Name string `json:"name"`
+
+		// UpdatedAt Last update timestamp
+		UpdatedAt string `json:"updatedAt"`
+
+		// Visibility Space visibility: public (org-shared) or private (owner-only)
+		Visibility *GetV3ContainerTagsList200JSONResponseBodyVisibility `json:"visibility,omitempty"`
+	}
+	JSON401 *ErrorResponse
+	JSON500 *ErrorResponse
+}
+
+// Status returns HTTPResponse.Status
+func (r GetV3ContainerTagsListResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetV3ContainerTagsListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetV3ContainerTagsListResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
 }
 
 type PostV3DocumentsResponse struct {
@@ -4390,6 +4560,15 @@ func (r PostV4SearchResponse) ContentType() string {
 	return ""
 }
 
+// GetV3ContainerTagsListWithResponse request returning *GetV3ContainerTagsListResponse
+func (c *ClientWithResponses) GetV3ContainerTagsListWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetV3ContainerTagsListResponse, error) {
+	rsp, err := c.GetV3ContainerTagsList(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetV3ContainerTagsListResponse(rsp)
+}
+
 // PostV3DocumentsWithBodyWithResponse request with arbitrary body returning *PostV3DocumentsResponse
 func (c *ClientWithResponses) PostV3DocumentsWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PostV3DocumentsResponse, error) {
 	rsp, err := c.PostV3DocumentsWithBody(ctx, contentType, body, reqEditors...)
@@ -4542,6 +4721,94 @@ func (c *ClientWithResponses) PostV4SearchWithResponse(ctx context.Context, body
 		return nil, err
 	}
 	return ParsePostV4SearchResponse(rsp)
+}
+
+// ParseGetV3ContainerTagsListResponse parses an HTTP response from a GetV3ContainerTagsListWithResponse call
+func ParseGetV3ContainerTagsListResponse(rsp *http.Response) (*GetV3ContainerTagsListResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetV3ContainerTagsListResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest []struct {
+			// ContainerTag Container tag identifier
+			ContainerTag string `json:"containerTag"`
+
+			// CreatedAt Creation timestamp
+			CreatedAt string `json:"createdAt"`
+
+			// Description Auto-maintained, keyword-dense summary of the container's recurring topics, refreshed on each ingestion. Use it to pick the right container tag to read from or write to.
+			Description *string `json:"description"`
+
+			// DocumentCount Number of documents linked to this container tag
+			DocumentCount float32 `json:"documentCount"`
+
+			// Emoji Emoji icon
+			Emoji *string `json:"emoji,omitempty"`
+
+			// Id Unique identifier of the space/container tag
+			Id string `json:"id"`
+
+			// IsExperimental Whether the space is in experimental mode
+			IsExperimental bool `json:"isExperimental"`
+
+			// IsNova Whether this is a Nova space (sm_project_* prefix)
+			IsNova bool `json:"isNova"`
+
+			// LastActivityAt Most recent activity timestamp across documents and memories
+			LastActivityAt *string `json:"lastActivityAt"`
+
+			// MemoryCount Number of active memory entries (latest, not forgotten) in this container tag
+			MemoryCount float32 `json:"memoryCount"`
+
+			// MergeId Active merge job identifier
+			MergeId *string `json:"mergeId,omitempty"`
+
+			// MergeStatus Whether this tag is involved in an active merge
+			MergeStatus *GetV3ContainerTagsList200JSONResponseBodyMergeStatus `json:"mergeStatus,omitempty"`
+
+			// MergeTargetTag Target tag for an active source-tag merge
+			MergeTargetTag *string `json:"mergeTargetTag,omitempty"`
+
+			// Name Display name
+			Name string `json:"name"`
+
+			// UpdatedAt Last update timestamp
+			UpdatedAt string `json:"updatedAt"`
+
+			// Visibility Space visibility: public (org-shared) or private (owner-only)
+			Visibility *GetV3ContainerTagsList200JSONResponseBodyVisibility `json:"visibility,omitempty"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	return response, nil
 }
 
 // ParsePostV3DocumentsResponse parses an HTTP response from a PostV3DocumentsWithResponse call

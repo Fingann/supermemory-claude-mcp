@@ -11,10 +11,11 @@ import (
 func testShared() []SharedTag {
 	return []SharedTag{
 		{
-			Alias: "platform-shared",
-			Tag:   "platform:shared",
-			Read:  AccessList{All: true},
-			Write: AccessList{Users: []string{"sondre"}},
+			Alias:       "platform-shared",
+			Tag:         "platform:shared",
+			Read:        AccessList{All: true},
+			Write:       AccessList{Users: []string{"sondre"}},
+			Description: "team-wide platform knowledge",
 		},
 		{
 			Alias: "team-secrets",
@@ -246,6 +247,65 @@ func TestPassthrough_EverythingVisibleAndUnrewritten(t *testing.T) {
 	}
 }
 
+// TestOwns: personal-namespace membership, including the passthrough guard —
+// a passthrough Scope can carry a real UserID (audit metadata), and an
+// unguarded prefix check would claim gateway-written tags as "owned" in a mode
+// that has no ownership.
+func TestOwns(t *testing.T) {
+	s := mustScope(t, "sondre")
+	tests := []struct {
+		tag  string
+		want bool
+	}{
+		{"user:sondre:repo_a", true},
+		{"user:sondre:default", true},
+		{"user:alice:repo_a", false},
+		{"platform:shared", false},
+		{"default", false},
+	}
+	for _, tt := range tests {
+		if got := s.Owns(tt.tag); got != tt.want {
+			t.Errorf("Owns(%q) = %v, want %v", tt.tag, got, tt.want)
+		}
+	}
+
+	p := NewPassthrough("sondre")
+	for _, tag := range []string{"user:sondre:repo_a", "default"} {
+		if p.Owns(tag) {
+			t.Errorf("passthrough Owns(%q) must be false", tag)
+		}
+	}
+}
+
+// TestReadableShared: the narrowed view carries alias, tag, description, and a
+// precomputed Writable, includes only tags the user may read, and is empty in
+// passthrough.
+func TestReadableShared(t *testing.T) {
+	sondre := mustScope(t, "sondre").ReadableShared()
+	if len(sondre) != 1 {
+		t.Fatalf("sondre must see exactly platform-shared (team-secrets is unreadable), got %+v", sondre)
+	}
+	want := SharedView{Alias: "platform-shared", Tag: "platform:shared", Description: "team-wide platform knowledge", Writable: true}
+	if sondre[0] != want {
+		t.Fatalf("ReadableShared()[0] = %+v, want %+v", sondre[0], want)
+	}
+
+	alice := mustScope(t, "alice").ReadableShared()
+	if len(alice) != 2 {
+		t.Fatalf("alice must see both shared tags, got %+v", alice)
+	}
+	if alice[0].Writable {
+		t.Fatalf("alice must be read-only on platform-shared: %+v", alice[0])
+	}
+	if !alice[1].Writable || alice[1].Alias != "team-secrets" {
+		t.Fatalf("alice must be a writer on team-secrets: %+v", alice[1])
+	}
+
+	if got := NewPassthrough("sondre").ReadableShared(); got != nil {
+		t.Fatalf("passthrough ReadableShared must be empty, got %+v", got)
+	}
+}
+
 // TestNew_IsNotPassthrough: the enforced constructor must never produce a Scope
 // that skips the checks — the zero value of the flag is the safe one.
 func TestNew_IsNotPassthrough(t *testing.T) {
@@ -271,6 +331,8 @@ func TestValidateShared(t *testing.T) {
 		{name: "tag bad charset", tags: []SharedTag{{Alias: "ok", Tag: "team ok"}}, wantSub: "tag"},
 		{name: "tag with user prefix", tags: []SharedTag{{Alias: "ok", Tag: "user:sondre:leak"}}, wantSub: "user:"},
 		{name: "bad user id in acl", tags: []SharedTag{{Alias: "ok", Tag: "team:ok", Write: AccessList{Users: []string{"Bad:Id"}}}}, wantSub: "user id"},
+		{name: "description too long", tags: []SharedTag{{Alias: "ok", Tag: "team:ok", Description: strings.Repeat("d", 501)}}, wantSub: "description"},
+		{name: "description at cap", tags: []SharedTag{{Alias: "ok", Tag: "team:ok", Read: AccessList{All: true}, Description: strings.Repeat("d", 500)}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

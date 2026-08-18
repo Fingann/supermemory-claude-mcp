@@ -13,41 +13,41 @@ func registerMemoryTools(s *mcp.Server, d Deps) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "supermemory_search",
 		Title:       "Search memories",
-		Description: "Semantic search over the caller's stored memories in one project. Returns matching memories with similarity scores. Freshly added memories/documents are searchable only after asynchronous processing finishes. Read-only.",
+		Description: "Semantic search over the caller's stored memories in one project. Use it proactively whenever past context could help: user preferences, prior decisions, 'what do we know about X'. Returns matching memories (and document chunks) with similarity scores; for a general overview without a specific query use supermemory_get_profile instead. Freshly added memories/documents are searchable only after asynchronous processing finishes. Read-only.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 	}, d.search)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "supermemory_add_memories",
 		Title:       "Add memories",
-		Description: "Store one or more memories in a project. Processing is asynchronous: entries are returned immediately but become searchable only once ingestion completes.",
+		Description: "Store one or more memories in a project: small, self-contained facts worth recalling later (preferences, decisions and their why, conventions). Store durable facts proactively as you learn them; never store secrets. Route by audience — personal facts to the default bucket (omit project), repository facts to the repository name, team facts only to a shared bucket from supermemory_list_projects. For larger content or URLs use supermemory_add_document instead. Processing is asynchronous: entries are returned immediately but become searchable only once ingestion completes.",
 	}, d.addMemories)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "supermemory_list_memories",
 		Title:       "List memories",
-		Description: "List the caller's memories in one project, paginated. Read-only.",
+		Description: "List the caller's memories in one project, paginated, including the IDs needed by supermemory_update_memory and supermemory_delete_memory. Prefer supermemory_search for recall by meaning; use this to enumerate or audit what is stored. Read-only.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 	}, d.listMemories)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "supermemory_update_memory",
 		Title:       "Update a memory",
-		Description: "Replace a memory's content by ID, creating a new version (the history is kept). Repeating the call with the same content is safe.",
+		Description: "Replace a memory's content by ID, creating a new version (the history is kept). Prefer this over delete-and-re-add when a fact changes. Repeating the call with the same content is safe.",
 		Annotations: &mcp.ToolAnnotations{IdempotentHint: true},
 	}, d.updateMemory)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "supermemory_delete_memory",
 		Title:       "Forget a memory",
-		Description: "Forget (delete) a memory by ID. Destructive: the memory stops appearing in search and profile results.",
+		Description: "Forget (delete) a memory by ID. Use when information is wrong or the user asks to remove it; if a fact merely changed, use supermemory_update_memory instead. Destructive: the memory stops appearing in search and profile results.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true)},
 	}, d.deleteMemory)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "supermemory_get_profile",
 		Title:       "Get the memory profile",
-		Description: "Get the synthesized profile for one project: static long-term traits, dynamic recent context, and any configured buckets. Read-only.",
+		Description: "Get the synthesized profile for one project: static long-term traits, dynamic recent context, and any configured buckets. Useful at the start of a task to load who the user is and what they are working on without a specific query; use supermemory_search when you have one. Read-only.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 	}, d.getProfile)
 }

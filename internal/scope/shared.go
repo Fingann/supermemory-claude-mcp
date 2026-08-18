@@ -11,6 +11,10 @@ import (
 // upstream tags may use `:` for hierarchy (e.g. platform:shared).
 var upstreamTagRe = regexp.MustCompile(`^[a-zA-Z0-9_:-]{1,100}$`)
 
+// maxDescriptionLen caps a shared tag's purpose line: it is prose an LLM reads
+// in a tool result, not a place for whole documents.
+const maxDescriptionLen = 500
+
 // SharedTag is one entry of the deploy-time shared-tag allowlist (design doc
 // §7): clients address it by Alias, upstream stores it under Tag, and the
 // access lists say who may read and write it. Cross-user memory is deliberate,
@@ -25,6 +29,24 @@ type SharedTag struct {
 	// Write lists who may add/update/delete under this tag. Keep this narrower
 	// than Read: a team-wide readable store with few writers keeps quality high.
 	Write AccessList
+	// Description is the operator-authored purpose line surfaced to LLMs when
+	// they discover this bucket (e.g. "team-wide infrastructure knowledge").
+	// Free text — it never enters a tag — but capped by ValidateShared.
+	Description string
+}
+
+// SharedView is the caller-facing view of one readable shared tag: a narrowed
+// value type so the internal access lists (their backing arrays in
+// particular) are never handed out of the scope package.
+type SharedView struct {
+	// Alias is the client-facing name (what Display renders).
+	Alias string
+	// Tag is the final upstream containerTag.
+	Tag string
+	// Description is the operator-authored purpose line.
+	Description string
+	// Writable reports whether the viewing user may also write this tag.
+	Writable bool
 }
 
 // AccessList names who may perform an action on a shared tag: everyone (All)
@@ -64,6 +86,10 @@ func ValidateShared(tags []SharedTag) error {
 			if !userIDRe.MatchString(u) {
 				return fmt.Errorf("shared tag %d (%s): user id %q must match %s", i, st.Alias, u, userIDRe)
 			}
+		}
+		if len(st.Description) > maxDescriptionLen {
+			return fmt.Errorf("shared tag %d (%s): description is %d chars, max %d",
+				i, st.Alias, len(st.Description), maxDescriptionLen)
 		}
 	}
 	return nil

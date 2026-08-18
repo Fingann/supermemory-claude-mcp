@@ -139,6 +139,38 @@ func (f *fakeSM) handler() http.HandlerFunc {
 				"pagination": map[string]any{"currentPage": 1, "totalItems": len(docs), "totalPages": 1},
 			})
 
+		case r.Method == http.MethodGet && r.URL.Path == "/v3/container-tags/list":
+			// No tag registry in the fake: synthesize the org-wide listing by
+			// unioning every tag anyone ever wrote — worst-case upstream again,
+			// the gateway filter is the unit under test.
+			memCount, docCount := map[string]int{}, map[string]int{}
+			for _, m := range f.memories {
+				memCount[m.tag]++
+			}
+			for _, d := range f.docs {
+				for _, tag := range d.tags {
+					docCount[tag]++
+				}
+			}
+			tags := map[string]bool{}
+			for tag := range memCount {
+				tags[tag] = true
+			}
+			for tag := range docCount {
+				tags[tag] = true
+			}
+			rows := []map[string]any{}
+			for tag := range tags {
+				rows = append(rows, map[string]any{
+					"id": "sp-" + tag, "name": tag, "containerTag": tag,
+					"description": "topics of " + tag, "createdAt": "c", "updatedAt": "u",
+					"isExperimental": false, "isNova": false,
+					"memoryCount": memCount[tag], "documentCount": docCount[tag],
+					"lastActivityAt": nil,
+				})
+			}
+			writeJSON(w, rows)
+
 		case strings.HasPrefix(r.URL.Path, "/v3/documents/"):
 			id := strings.TrimPrefix(r.URL.Path, "/v3/documents/")
 			d, ok := f.docs[id]
@@ -209,10 +241,11 @@ func newE2EWith(t *testing.T, opts e2eOpts) *e2e {
 		t.Fatalf("NewFactory: %v", err)
 	}
 	shared := []scope.SharedTag{{
-		Alias: "platform-shared",
-		Tag:   "platform:shared",
-		Read:  scope.AccessList{All: true},
-		Write: scope.AccessList{Users: []string{"sondre"}},
+		Alias:       "platform-shared",
+		Tag:         "platform:shared",
+		Read:        scope.AccessList{All: true},
+		Write:       scope.AccessList{Users: []string{"sondre"}},
+		Description: "team-wide platform knowledge",
 	}}
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "supermemory-mcp", Version: "test"}, nil)
@@ -416,8 +449,8 @@ func TestE2E_ListToolsSchemas(t *testing.T) {
 			if err != nil {
 				t.Fatalf("list tools: %v", err)
 			}
-			if len(listed.Tools) != 10 {
-				t.Fatalf("expected 10 tools, got %d", len(listed.Tools))
+			if len(listed.Tools) != 11 {
+				t.Fatalf("expected 11 tools, got %d", len(listed.Tools))
 			}
 			readOnly := map[string]bool{
 				"supermemory_search":         true,
@@ -425,6 +458,7 @@ func TestE2E_ListToolsSchemas(t *testing.T) {
 				"supermemory_get_profile":    true,
 				"supermemory_list_documents": true,
 				"supermemory_get_document":   true,
+				"supermemory_list_projects":  true,
 			}
 			for _, tool := range listed.Tools {
 				if !strings.HasPrefix(tool.Name, "supermemory_") {
@@ -602,4 +636,103 @@ func TestE2E_Passthrough_DeleteIsASingleRequest(t *testing.T) {
 func TestE2E_Enforced_StillRejectsAnonymous(t *testing.T) {
 	h := newE2EWith(t, e2eOpts{Anonymous: true})
 	h.fail(t, "", "supermemory_search", map[string]any{"query": "x"}, "not authenticated")
+	h.fail(t, "", "supermemory_list_projects", map[string]any{}, "not authenticated")
+}
+
+// projectsByName indexes a listing for order-independent assertions (the fake
+// synthesizes rows from a map, so upstream order is nondeterministic).
+func projectsByName(list scoped.ProjectList) map[string]scoped.Project {
+	out := make(map[string]scoped.Project, len(list.Projects))
+	for _, p := range list.Projects {
+		out[p.Name] = p
+	}
+	return out
+}
+
+// TestE2E_ListProjects_Enforced: against an upstream listing that contains
+// every tenant's tags, each user sees only their own buckets (display form,
+// kind "personal"), the shared bucket with their own access level and the
+// operator's purpose line, and the synthetic default — never another user's
+// tags, and Count is recomputed post-filter.
+func TestE2E_ListProjects_Enforced(t *testing.T) {
+	h := newE2E(t)
+	h.ok(t, "alice", "supermemory_add_memories", map[string]any{
+		"project":  "repo_a",
+		"memories": []map[string]any{{"content": "alice's fact"}},
+	}, &scoped.AddMemoriesResult{})
+	h.ok(t, "sondre", "supermemory_add_memories", map[string]any{
+		"project":  "repo_b",
+		"memories": []map[string]any{{"content": "sondre's fact"}},
+	}, &scoped.AddMemoriesResult{})
+	h.ok(t, "sondre", "supermemory_add_memories", map[string]any{
+		"project":  "platform-shared",
+		"memories": []map[string]any{{"content": "team convention"}},
+	}, &scoped.AddMemoriesResult{})
+
+	var his scoped.ProjectList
+	h.ok(t, "sondre", "supermemory_list_projects", map[string]any{}, &his)
+	if his.Count != 3 || len(his.Projects) != 3 {
+		t.Fatalf("sondre must see repo_b + shared + default, got %+v", his)
+	}
+	byName := projectsByName(his)
+	if p := byName["repo_b"]; p.Kind != "personal" || p.MemoryCount != 1 {
+		t.Fatalf("own bucket must be display-form personal with counts: %+v", p)
+	}
+	if p := byName["platform-shared"]; p.Kind != "shared" || p.Access != "read-write" || p.Purpose != "team-wide platform knowledge" {
+		t.Fatalf("shared bucket must carry writer access and purpose: %+v", p)
+	}
+	if p, ok := byName["default"]; !ok || p.Kind != "personal" {
+		t.Fatalf("synthetic default bucket missing: %+v", his)
+	}
+	// No trace of alice's bucket anywhere in the payload. (The fake embeds the
+	// raw tag in the upstream description text, so the caller's OWN "user:"
+	// prefix legitimately appears there — the leak to test for is other users.)
+	raw, _ := json.Marshal(his)
+	if strings.Contains(string(raw), "alice") || strings.Contains(string(raw), "repo_a") {
+		t.Fatalf("another user's tags leaked into the listing: %s", raw)
+	}
+
+	// Alice sees her own bucket and the shared one as read-only.
+	var hers scoped.ProjectList
+	h.ok(t, "alice", "supermemory_list_projects", map[string]any{}, &hers)
+	byName = projectsByName(hers)
+	if p := byName["platform-shared"]; p.Access != "read" {
+		t.Fatalf("alice must be read-only on the shared bucket: %+v", p)
+	}
+	if _, ok := byName["repo_a"]; !ok {
+		t.Fatalf("alice's own bucket missing: %+v", hers)
+	}
+	if _, ok := byName["repo_b"]; ok {
+		t.Fatalf("sondre's bucket leaked to alice: %+v", hers)
+	}
+}
+
+// TestE2E_Passthrough_ListProjects: no filtering, no display rewriting, no
+// kind/access labels — the org's tags verbatim, as stored.
+func TestE2E_Passthrough_ListProjects(t *testing.T) {
+	h := newE2EWith(t, e2eOpts{Mode: scope.ModePassthrough, Anonymous: true})
+	h.ok(t, "", "supermemory_add_memories", map[string]any{
+		"project":  "user:alice:repo_a",
+		"memories": []map[string]any{{"content": "x"}},
+	}, &scoped.AddMemoriesResult{})
+	h.ok(t, "", "supermemory_add_memories", map[string]any{
+		"project":  "team:x",
+		"memories": []map[string]any{{"content": "y"}},
+	}, &scoped.AddMemoriesResult{})
+
+	var list scoped.ProjectList
+	h.ok(t, "", "supermemory_list_projects", map[string]any{}, &list)
+	if list.Count != 3 || len(list.Projects) != 3 {
+		t.Fatalf("expected both tags verbatim plus synthetic default, got %+v", list)
+	}
+	byName := projectsByName(list)
+	for _, name := range []string{"user:alice:repo_a", "team:x", "default"} {
+		p, ok := byName[name]
+		if !ok {
+			t.Fatalf("tag %q missing from passthrough listing: %+v", name, list)
+		}
+		if p.Kind != "" || p.Access != "" || p.Purpose != "" {
+			t.Fatalf("passthrough rows must carry no enforcement labels: %+v", p)
+		}
+	}
 }

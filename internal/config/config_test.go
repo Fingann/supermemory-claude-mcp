@@ -209,7 +209,7 @@ func TestLoad_SharedTags_Parsed(t *testing.T) {
 	setRequiredEnv(t)
 	t.Setenv("SCOPE_MODE", "enforced")
 	t.Setenv("SHARED_TAGS", `[
-		{"alias":"platform-shared","tag":"platform:shared","read":"all","write":["sondre"]},
+		{"alias":"platform-shared","tag":"platform:shared","read":"all","write":["sondre"],"description":"team-wide platform knowledge"},
 		{"alias":"team-runbooks","tag":"team:runbooks","read":["sondre","alice"],"write":"none"}
 	]`)
 
@@ -230,9 +230,15 @@ func TestLoad_SharedTags_Parsed(t *testing.T) {
 	if !st.Write.Allows("sondre") || st.Write.Allows("alice") {
 		t.Fatalf("expected write restricted to sondre, got %+v", st.Write)
 	}
+	if st.Description != "team-wide platform knowledge" {
+		t.Fatalf("description not carried through, got %+v", st)
+	}
 	rb := cfg.SharedTags[1]
 	if rb.Read.All || !rb.Read.Allows("alice") || rb.Write.Allows("sondre") {
 		t.Fatalf("unexpected second entry acls: %+v", rb)
+	}
+	if rb.Description != "" {
+		t.Fatalf("omitted description must stay empty, got %+v", rb)
 	}
 }
 
@@ -246,6 +252,7 @@ func TestLoad_SharedTags_ErrorsCiteIndexAndField(t *testing.T) {
 		{"bad access value", `[{"alias":"a","tag":"t","read":"everyone"}]`, []string{"entry 0", "read", "everyone"}},
 		{"user prefixed tag", `[{"alias":"ok","tag":"team:x","read":"all"},{"alias":"bad","tag":"user:sondre:leak","read":"all"}]`, []string{"shared tag 1", "user:"}},
 		{"bad alias", `[{"alias":"a:b","tag":"team:x","read":"all"}]`, []string{"alias"}},
+		{"description over cap", `[{"alias":"ok","tag":"team:x","read":"all","description":"` + strings.Repeat("d", 501) + `"}]`, []string{"shared tag 0", "description", "max 500"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
