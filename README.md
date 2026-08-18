@@ -2,14 +2,17 @@
 
 An MCP gateway in front of a self-hosted [supermemory-server](https://supermemory.ai) instance.
 The self-hosted binary is single-tenant — one master API key, no access control
-between container tags — so this gateway enforces per-user isolation: every tag
-that reaches upstream embeds the authenticated caller's identity
+between container tags — so this gateway can enforce per-user isolation: every
+tag that reaches upstream embeds the authenticated caller's identity
 (`user:<id>:<tag>`) or comes verbatim from a deploy-time shared-tag allowlist.
-The design of record is [docs/supermemory-tag-enforcement-design.md](docs/supermemory-tag-enforcement-design.md).
+That enforcement is opt-in (`AUTH_MODE=api SCOPE_MODE=enforced`); out of the
+box the binary runs as a plain, unauthenticated supermemory agent. See
+[Modes](#modes). The design of record is
+[docs/supermemory-tag-enforcement-design.md](docs/supermemory-tag-enforcement-design.md).
 
 ```
 MCP client --bearer--> /mcp (StreamableHTTP, modelcontextprotocol/go-sdk)
-  auth.RequireBearerToken(static verifier)     internal/auth      (Entra seam)
+  auth.RequireBearerToken(static verifier)     internal/auth      (AUTH_MODE=api; Entra seam)
   tool handlers on Deps, do[Out] helper        internal/tools
   scope.New(userID, shared).Resolve(...)       internal/scope     (pure, fuzz-tested)
   scoped.Client (only importer of smclient)    internal/scoped    (enforcement + audit)
@@ -44,10 +47,46 @@ MCP client --bearer--> /mcp (StreamableHTTP, modelcontextprotocol/go-sdk)
 | `supermemory_get_document` | `GET /v3/documents/{id}` | read-only, ownership-checked |
 | `supermemory_delete_document` | `DELETE /v3/documents/{id}` | destructive, fetch-then-check |
 
-Every tool takes an optional `project` (1–60 chars of `[a-zA-Z0-9_-]`); omitted
-means the user's `default` space. Shared projects are configured aliases (see
-`SHARED_TAGS`). Memory `update`/`delete` deliberately expose only `id` — the
-upstream exact-content-match alternative is a footgun on destructive ops.
+Every tool takes an optional `project`; omitted means the `default` space. What
+a project *means* depends on `SCOPE_MODE`: enforced accepts 1–60 chars of
+`[a-zA-Z0-9_-]` and namespaces it under the caller, passthrough accepts 1–100
+chars of `[a-zA-Z0-9:._-]` and uses it as the upstream container tag directly.
+Shared projects are configured aliases (see `SHARED_TAGS`, enforced only).
+Memory `update`/`delete` deliberately expose only `id` — the upstream
+exact-content-match alternative is a footgun on destructive ops.
+
+## Modes
+
+Two independent switches, both defaulting to "plain supermemory agent":
+
+| Var | Values | Default | Meaning |
+|---|---|---|---|
+| `AUTH_MODE` | `none` / `api` / `sso` | `none` | `none` serves `/mcp` unauthenticated; `api` requires a bearer token from `AUTH_TOKENS`; `sso` is reserved for Entra ID and refuses to start today |
+| `SCOPE_MODE` | `passthrough` / `enforced` | `passthrough` | `passthrough` sends the supplied project upstream verbatim; `enforced` rewrites it to `user:<id>:<project>` and filters responses |
+
+Valid combinations:
+
+| `AUTH_MODE` | `SCOPE_MODE` | Result |
+|---|---|---|
+| `none` | `passthrough` | **Default.** Plain supermemory agent: no auth, no isolation, one shared tag space. |
+| `api` | `enforced` | The isolating gateway the design doc describes. |
+| `api` | `passthrough` | Callers are authenticated and audited, but **not isolated** — everyone shares one tag space. |
+| `none` | `enforced` | **Rejected at startup**: there is no identity to scope to (deliberately no `DEFAULT_USER_ID`). |
+
+Two configurations are refused outright rather than silently reinterpreted:
+
+- `AUTH_TOKENS` set while `AUTH_MODE` is `none` — otherwise a deployment that
+  upgrades without touching its config would go from authenticated to open.
+- `SHARED_TAGS` set while `SCOPE_MODE` is `passthrough` — aliases mean nothing
+  when the real tag is already addressable, so honoring the list would be a no-op.
+
+**Upgrading an existing deployment:** set **both** `AUTH_MODE=api` **and**
+`SCOPE_MODE=enforced` to keep today's behavior. `AUTH_MODE=api` alone keeps the
+401s but dissolves isolation: every `user:<id>:<project>` tag becomes
+addressable by every caller (passthrough permits `:` precisely so pre-existing
+tags stay reachable), and every user's `default` project collapses into one
+shared `default`. The startup log states both modes; `AUTH_MODE=none` also logs
+a warning that `/mcp` is open.
 
 ## Configuration (env only)
 
@@ -55,8 +94,10 @@ upstream exact-content-match alternative is a footgun on destructive ops.
 |---|---|---|---|
 | `SUPERMEMORY_BASE_URL` | yes | — | e.g. `http://localhost:6767` |
 | `SUPERMEMORY_API_KEY` | yes | — | the instance master key; never leaves the gateway |
-| `AUTH_TOKENS` | yes | — | `userid=token,userid=token`; user IDs `[a-z0-9_-]{1,36}` |
-| `SHARED_TAGS` | no | none | JSON array, see `.env.example`; validated at load |
+| `AUTH_MODE` | no | `none` | `none` / `api` / `sso`; see [Modes](#modes) |
+| `SCOPE_MODE` | no | `passthrough` | `passthrough` / `enforced`; `enforced` requires `AUTH_MODE=api` |
+| `AUTH_TOKENS` | iff `AUTH_MODE=api` | — | `userid=token,userid=token`; user IDs `[a-z0-9_-]{1,36}`. Rejected when `AUTH_MODE=none` |
+| `SHARED_TAGS` | no | none | JSON array, see `.env.example`; validated at load. `SCOPE_MODE=enforced` only |
 | `SUPERMEMORY_HTTP_TIMEOUT` | no | `15s` | Go duration |
 | `HTTP_ADDR` | no | `:8080` | |
 | `MCP_NAME` / `MCP_VERSION` | no | `supermemory-mcp` / `0.1.0` | |
@@ -65,13 +106,32 @@ upstream exact-content-match alternative is a footgun on destructive ops.
 
 ## Run & smoke test
 
+The default run needs no tokens:
+
 ```sh
 SUPERMEMORY_BASE_URL=http://localhost:6767 \
 SUPERMEMORY_API_KEY=<master-key> \
-AUTH_TOKENS=sondre=devtoken \
 go run ./cmd/server
+# logs: auth_mode=none scope_mode=passthrough + "authentication is DISABLED"
 
 curl -s localhost:8080/healthz                      # 200 ok
+curl -s -X POST localhost:8080/mcp \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}'
+```
+
+Point an MCP client at `http://localhost:8080/mcp` (no auth header), add a
+memory with `project: "whatever:tag"`, and confirm the audit line shows
+`resolved_tag=whatever:tag passthrough=true`.
+
+The isolating configuration, with auth:
+
+```sh
+SUPERMEMORY_BASE_URL=http://localhost:6767 \
+SUPERMEMORY_API_KEY=<master-key> \
+AUTH_MODE=api SCOPE_MODE=enforced AUTH_TOKENS=sondre=devtoken \
+go run ./cmd/server
+
 curl -s -o /dev/null -w '%{http_code}\n' -X POST localhost:8080/mcp  # 401 without a token
 curl -s -X POST localhost:8080/mcp \
   -H 'Authorization: Bearer devtoken' \
@@ -79,9 +139,7 @@ curl -s -X POST localhost:8080/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}'
 ```
 
-Then point an MCP client at `http://localhost:8080/mcp` with
-`Authorization: Bearer devtoken`, add + search a memory, and confirm the audit
-log lines show `resolved_tag=user:sondre:default`.
+Here an added memory must log `resolved_tag=user:sondre:default`.
 
 `make test` / `make lint` / `make docker-build`.
 
@@ -116,13 +174,36 @@ supermemory-server upgrade:
   falling through to a personal tag that would silently shadow the alias.
 - `SHARED_TAGS` is JSON-in-env rather than the doc's YAML sketch (stdlib-only,
   drops into a ConfigMap value); promote to `SHARED_TAGS_FILE` if it grows.
+- **Pass-through exists as a mode**, against the doc's §3.1 anti-goal. It is
+  opt-in (`SCOPE_MODE=passthrough`), never reachable from an enforced scope,
+  and config refuses to pair it with anything that would look like enforcement.
+  See the dated amendment in the design doc.
+
+### Passthrough-mode divergences
+
+`SCOPE_MODE=passthrough` keeps the same ten tools and the same `project`
+vocabulary, but:
+
+- The project is still **validated** (1–100 chars of `[a-zA-Z0-9:._-]`, matching
+  upstream's own containerTag limit) — permissive, not unchecked. `:` and `.`
+  are allowed because passthrough addresses pre-existing upstream tags,
+  including `user:<id>:<project>` ones this gateway wrote in enforced mode.
+- An empty project always maps to `"default"`, never to a tag-less query over
+  all data: several upstream operations require a non-empty `containerTag`, and
+  a silent all-data search is not what "no project" should mean.
+- Memory listing still sends a single-element `containerTags`, and
+  `update`/`delete` are still by-ID only. Multi-tag listing and a genuinely
+  tag-less search are documented gaps, not built.
+- Document listings include untagged and other callers' documents, and forward
+  upstream's `total`. There is no filtering to make ragged pages out of.
 
 ## Deferred (seams left in place)
 
-- **Entra ID auth**: replace `auth.NewStaticVerifier` with an OIDC verifier
-  behind the same go-sdk `auth.TokenVerifier` seam (see the comment in
-  `internal/mcpserver/server.go`; driftlock-mcp has the reference
-  implementation). User IDs already fit a 36-char Entra `oid`.
+- **Entra ID auth**: `AUTH_MODE=sso` is the reserved slot — it parses, then
+  refuses to start. Landing it means replacing `auth.NewStaticVerifier` with an
+  OIDC verifier behind the same go-sdk `auth.TokenVerifier` seam and adding a
+  third case to the switch in `internal/mcpserver/server.go` (driftlock-mcp has
+  the reference implementation). User IDs already fit a 36-char Entra `oid`.
 - **PRM endpoint** (`/.well-known/oauth-protected-resource`) — arrives with Entra.
 - **CI pipeline / ECR terraform / kustomize deploy** — mirror driftlock-mcp's
   when this graduates from dev.

@@ -68,8 +68,11 @@ Examples:
    `:` (1) leaves ≥60 for the supplied part; the regex cap enforces this.
 4. **Delimiter collision:** because `:` is banned in both the sanitized user ID and
    the supplied tag, `user:a:b-c` can only ever parse one way. Do not relax this.
-5. **No pass-through mode:** there is no code path where a client-provided string is
-   used as the final tag without either prefixing or allowlist matching.
+5. **No pass-through mode (within enforced scoping):** there is no code path where an
+   enforced scope uses a client-provided string as the final tag without either
+   prefixing or allowlist matching. Pass-through later became a separate,
+   explicitly selected mode — see the 2026-08-18 amendment at the end of this
+   document; it does not weaken this rule, which governs enforced scopes.
 
 ### 3.2 Header support
 
@@ -252,3 +255,67 @@ Minimum test set, run in CI against a disposable `supermemory-server` instance:
 - If Supermemory ships working scoped keys on the local binary in a future release,
   revisit: per-user scoped keys minted by the gateway would shrink the master-key
   blast radius without changing this document's tag scheme.
+
+## Amendment 2026-08-18: optional auth and optional scoping
+
+The gateway now serves two audiences from one binary: the isolating multi-user
+gateway this document specifies, and a plain single-tenant supermemory agent for
+someone who just wants MCP access to their own server. Two env switches select
+between them, and **both default to the plain agent**:
+
+- `AUTH_MODE` = `none` (default) | `api` | `sso`. `api` is the static bearer
+  verifier described in §2; `none` installs no middleware at all; `sso` is the
+  reserved Entra ID slot and refuses to start until that verifier lands.
+- `SCOPE_MODE` = `passthrough` (default) | `enforced`. `enforced` is this
+  document. `passthrough` uses the supplied project verbatim as the upstream
+  container tag.
+
+### What passthrough is, mechanically
+
+`scope.NewPassthrough` builds a distinct `Scope` whose `Resolve` returns the
+supplied tag unchanged (empty still maps to `default`, since several upstream
+operations require a non-empty `containerTag`), whose `Allowed`/`AllowedFor` are
+constant true, and whose `Display` is the identity. The mode lives on the
+`Scope` itself, is unexported, and the zero value enforces — an enforced scope
+cannot fall into pass-through, which is what §3.1 rule 5 protects.
+
+Its tag charset is a deliberate superset of the enforced one: `^[a-zA-Z0-9:_.-]{1,100}$`.
+`:` is permitted precisely because passthrough addresses **pre-existing** upstream
+tags, including the `user:<id>:<tag>` tags this gateway itself wrote in enforced
+mode. The `:` ban of rule 4 exists to keep the prefixing scheme unambiguous, and
+there is no prefixing scheme running here.
+
+Three behaviors in the scoped client are structurally different rather than
+merely differently-resolved, which is why the mode is threaded through instead
+of hidden behind a resolver: the §6 list filter is skipped (untagged and other
+callers' documents are returned, and upstream totals are forwarded because
+nothing was filtered out), the §5 by-ID ownership check on get is skipped, and
+the fetch-then-check pre-fetch before a by-ID delete is skipped entirely — one
+upstream round trip, one audit event.
+
+Audit logging (§8) is unchanged in shape. It gains `passthrough: true` so an
+unprefixed `resolved_tag` reads as expected rather than as a break in the
+enforcement, and falls back to `user_id: anonymous` when there is no verified
+caller.
+
+### Safety rules at config load
+
+Two combinations are refused at startup rather than silently reinterpreted:
+
+- `SCOPE_MODE=enforced` with `AUTH_MODE=none`: there is no identity to scope to.
+  A `DEFAULT_USER_ID` was considered and rejected — it would put every caller in
+  one identity's namespace while the logs claimed per-user isolation.
+- `AUTH_TOKENS` set with `AUTH_MODE=none`: a deployment predating these switches
+  would otherwise go from authenticated to open on upgrade, without an error.
+  The message names the two-variable fix.
+
+`SHARED_TAGS` (§7) is enforced-mode only for the same class of reason: under
+passthrough the upstream tag is already directly addressable, so an allowlist
+entry would be a no-op, and a silently-ignored access-control list is worse than
+a rejected one.
+
+The known and accepted cost is `AUTH_MODE=api` with `SCOPE_MODE=passthrough`:
+callers are authenticated and audited by real identity, but share one tag space.
+That is a legitimate deployment (an authenticated team agent), and it is the
+combination an operator lands in by half-following the upgrade note, so the
+README states its consequence explicitly.
