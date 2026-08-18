@@ -3,7 +3,7 @@ package scoped
 import "supermemory-mcp/internal/scope"
 
 // visibleTags intersects a resource's upstream container tags with the
-// caller's readable set (design doc §6) and rewrites the survivors to display
+// caller's readable set and rewrites the survivors to display
 // form (own prefix stripped, shared tags as their alias). An empty result
 // means the resource is not visible — callers must fail closed on it. Tags
 // the caller may NOT see are dropped, never displayed: a document shared into

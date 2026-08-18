@@ -36,7 +36,7 @@ type Config struct {
 	// scope.ModeEnforced namespaces them under the caller's identity and
 	// requires authentication.
 	ScopeMode scope.Mode
-	// SharedTags is the validated cross-user allowlist (design doc §7).
+	// SharedTags is the validated cross-user allowlist.
 	// Changing it is a deploy — the right friction for a security boundary.
 	// Enforced mode only.
 	SharedTags []scope.SharedTag

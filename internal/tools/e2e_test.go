@@ -324,7 +324,7 @@ func (h *e2e) fail(t *testing.T, user, tool string, args map[string]any, sub str
 	}
 }
 
-// ---- scenarios (design doc §9) -------------------------------------------
+// ---- scenarios -------------------------------------------------------------
 
 // TestE2E_CrossTenantIsolation: alice writes, sondre searches the same
 // supplied project name and sees nothing.

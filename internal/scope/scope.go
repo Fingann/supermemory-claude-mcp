@@ -1,5 +1,4 @@
-// Package scope implements the tag-namespacing rules from
-// docs/supermemory-tag-enforcement-design.md: in an enforced Scope (New),
+// Package scope implements the tag-namespacing rules: in an enforced Scope (New),
 // every container tag that reaches the upstream supermemory-server either
 // embeds the authenticated user's identity (`user:<id>:<tag>`) or is taken
 // verbatim from the static shared-tag allowlist — there is no pass-through
@@ -55,7 +54,7 @@ const (
 )
 
 const (
-	// defaultTag is what an empty supplied tag maps to (design doc §3.1).
+	// defaultTag is what an empty supplied tag maps to.
 	defaultTag = "default"
 	// userPrefix starts every personal final tag; banned in shared upstream tags.
 	userPrefix = "user:"
@@ -71,7 +70,7 @@ const (
 var (
 	// suppliedTagRe validates client-supplied tags and shared aliases. `:` is
 	// forbidden so the `user:<id>:<tag>` structure is unambiguous — this is the
-	// anti-prefix-smuggling rule (design doc §3.1); do not relax it.
+	// anti-prefix-smuggling rule; do not relax it.
 	suppliedTagRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,60}$`)
 	// userIDRe validates the authenticated user ID used in the prefix. Under
 	// AUTH_MODE=sso this value is whatever claim the operator configured, taken
@@ -148,7 +147,7 @@ func (s Scope) Passthrough() bool {
 }
 
 // Resolve maps a client-supplied tag to the final upstream containerTag.
-// Resolution order (design doc §7): a shared-alias match resolves to the
+// Resolution order: a shared-alias match resolves to the
 // allowlist's upstream tag after a permission check; anything else is
 // validated and prefixed with the caller's identity. Empty maps to "default".
 // There is no code path that returns client input unmodified.
@@ -193,8 +192,8 @@ func (s Scope) Resolve(supplied string, p Permission) (tag string, sharedHit boo
 }
 
 // Allowed reports whether a final tag returned by upstream is visible to this
-// scope: the user's own namespace, or a shared tag they may read (design doc
-// §6). List responses are filtered with this predicate before leaving the
+// scope: the user's own namespace, or a shared tag they may read.
+// List responses are filtered with this predicate before leaving the
 // gateway.
 func (s Scope) Allowed(finalTag string) bool {
 	return s.AllowedFor(finalTag, Read)

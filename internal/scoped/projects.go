@@ -9,8 +9,7 @@ import (
 // ListProjects enumerates the memory buckets visible to the caller — the
 // discovery half of the project taxonomy (personal default, per-repo buckets,
 // operator-configured shared buckets). The upstream endpoint takes no filter
-// parameters, so full-fetch-then-filter is the only option (design doc §6,
-// §10): in enforced mode every row is gated by scope.Allowed, names are
+// parameters, so full-fetch-then-filter is the only option: in enforced mode every row is gated by scope.Allowed, names are
 // rewritten to display form, and Count is recomputed post-filter — the
 // filtered-out volume never leaks. There is no supplied tag to resolve, so the
 // audit event carries empty tag fields, the same shape as get_document.

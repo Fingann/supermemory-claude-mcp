@@ -57,7 +57,7 @@ func (c *Client) AddDocument(ctx context.Context, project string, doc NewDocumen
 // containerTags filter purely to reduce over-fetch; in enforced mode THE
 // RESPONSE FILTER IS THE TRUST BOUNDARY — every item's tags are intersected
 // with the caller's allowed set, items without tags are dropped (fail closed),
-// and upstream totals are never forwarded (design doc §6). Pages can therefore
+// and upstream totals are never forwarded. Pages can therefore
 // be ragged. In passthrough mode there is no boundary to enforce: the page is
 // forwarded as upstream returned it, untagged documents included.
 func (c *Client) ListDocuments(ctx context.Context, project string, page, limit *int) (*DocumentList, error) {
@@ -127,7 +127,7 @@ func (c *Client) ListDocuments(ctx context.Context, project string, page, limit 
 
 // GetDocument fetches a document by ID and returns it only if at least one of
 // its container tags is readable by the caller — the classic IDOR hole in
-// designs like this (design doc §5). Documents↔tags are many-to-many
+// designs like this. Documents↔tags are many-to-many
 // upstream, so the check is a set intersection, failing closed on documents
 // with no tags at all. Denials return ErrNotOwner, surfaced as "not found" to
 // avoid an existence oracle; the audit log keeps the truth.
@@ -159,7 +159,7 @@ func (c *Client) GetDocument(ctx context.Context, id string) (*Document, error) 
 // DeleteDocument deletes a document by ID. In enforced mode it first runs a
 // fetch-then-check ownership gate: the delete is sent only when one of the
 // document's tags is WRITABLE by the caller (a shared tag can be readable but
-// not writable). Never expose a raw by-ID delete in that mode (design doc §5).
+// not writable). Never expose a raw by-ID delete in that mode.
 // Emits one audit event per upstream call — two for a completed enforced
 // delete, one in passthrough, where there is no ownership to establish and the
 // pre-fetch would be a wasted round trip.

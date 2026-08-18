@@ -23,8 +23,8 @@ const maxDescriptionLen = 500
 // the caller's own namespace.
 const repoPrefix = "repo_"
 
-// SharedTag is one entry of the deploy-time shared-tag allowlist (design doc
-// §7): clients address it by Alias, upstream stores it under Tag, and the
+// SharedTag is one entry of the deploy-time shared-tag allowlist:
+// clients address it by Alias, upstream stores it under Tag, and the
 // access lists say who may read and write it. Cross-user memory is deliberate,
 // never emergent — this list is config, not API-mutable.
 type SharedTag struct {

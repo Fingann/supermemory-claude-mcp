@@ -4,7 +4,7 @@
 // tag via scope.Scope, injects it into the typed request body (client input
 // never reaches upstream tag fields), filters responses to the caller's
 // allowed set, maps payloads to the hand-written DTOs, and emits one audit
-// event per upstream call (design doc §4–§8).
+// event per upstream call.
 package scoped
 
 import (

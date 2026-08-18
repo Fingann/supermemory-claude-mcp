@@ -7,11 +7,8 @@ tag that reaches upstream embeds the authenticated caller's identity
 (`user:<id>:<tag>`) or comes verbatim from a deploy-time shared-tag allowlist.
 That enforcement is opt-in (`AUTH_MODE=sso SCOPE_MODE=enforced`); out of the
 box the binary runs as a plain, unauthenticated supermemory agent. See
-[Modes](#modes). The design of record is
-[docs/supermemory-tag-enforcement-design.md](docs/supermemory-tag-enforcement-design.md)
-(deliberate departures from it:
-[docs/design-divergences.md](docs/design-divergences.md)); Claude Code client
-setup is [docs/claude-code-setup.md](docs/claude-code-setup.md).
+[Modes](#modes). Claude Code client setup is
+[docs/claude-code-setup.md](docs/claude-code-setup.md).
 
 ## Architecture
 
@@ -135,7 +132,9 @@ under the caller (the effective length is whatever the identity leaves of the
 100-char tag budget — as little as 30 for a long OIDC subject); passthrough
 accepts 1–100 chars of `[a-zA-Z0-9:._-]` and uses it as the upstream container
 tag directly. Shared projects are configured aliases (see `SHARED_TAGS`,
-enforced only).
+enforced only), and an alias match is authoritative: a permission failure on a
+shared alias errors (read → "not readable", write → "read-only access") rather
+than falling through to a personal tag that would silently shadow the alias.
 
 The tool descriptions teach LLMs a three-way bucket taxonomy so independent
 sessions converge on the same names: personal facts → the default bucket (omit
@@ -147,6 +146,11 @@ reserved); team facts → a shared bucket discovered via
 "team" name silently creates a private bucket. Memory `update`/`delete`
 deliberately expose only `id`: the upstream exact-content-match alternative is
 a footgun on destructive ops.
+
+By-ID document access in enforced mode is fetch-then-check, and an ownership
+failure reads as "not found" rather than a 403 — a 403 would be an existence
+oracle for other tenants' document IDs. The true reason is preserved in the
+audit log (`operation=get_document/delete_document`).
 
 ## Modes
 
@@ -186,6 +190,25 @@ Configurations refused outright rather than silently reinterpreted:
 
 Upgrading a deployment from before `AUTH_MODE` existed? The defaults do **not**
 preserve the old behavior — see [docs/upgrading.md](docs/upgrading.md).
+
+### Passthrough (`SCOPE_MODE=passthrough`)
+
+Passthrough serves the same twelve tools and the same `project` vocabulary,
+addressing upstream container tags directly:
+
+- The project is still **validated** (1–100 chars of `[a-zA-Z0-9:._-]`, matching
+  upstream's own containerTag limit) — permissive, not unchecked. `:` and `.`
+  are allowed so pre-existing upstream tags stay addressable, including
+  `user:<id>:<project>` ones the gateway writes in enforced mode.
+- An empty project always maps to `"default"`, never to a tag-less query over
+  all data: several upstream operations require a non-empty `containerTag`, and
+  a silent all-data search is not what "no project" should mean.
+- Memory listing sends a single-element `containerTags`, and `update`/`delete`
+  are by-ID only; multi-tag listing and a genuinely tag-less search are not
+  supported.
+- Document listings include untagged and other callers' documents, and forward
+  upstream's `total` unfiltered. There is no filtering to make ragged pages
+  out of.
 
 ### SSO (`AUTH_MODE=sso`)
 
@@ -245,6 +268,10 @@ its own issuer and audience values.
 | `MCP_NAME` / `MCP_VERSION` | no | `supermemory-mcp` / `0.1.0` | |
 | `LOG_LEVEL` / `LOG_FORMAT` | no | `info` / `json` | |
 | `ENV` | no | `dev` | a log label, and the switch for convenience defaults: only `dev` lets `SUPERMEMORY_BASE_URL` fall back to localhost |
+
+Audit events are structured log lines on stdout, one per upstream call;
+retaining them is the deploy pipeline's job (ship stdout to the log store),
+not this binary's.
 
 ## Run & smoke test
 
@@ -330,32 +357,3 @@ supermemory-server upgrade:
    `POST /v3/documents/list` still behaves (or is still safely ignored): the
    filter field reduces over-fetch, but the upstream tag filter is cooperative,
    not a security boundary — this gateway's response filter IS the boundary.
-
-## Deferred (seams left in place)
-
-Decided divergences from the design doc are catalogued separately in
-[docs/design-divergences.md](docs/design-divergences.md). What remains open:
-
-- **Identity-provider registration**: `AUTH_MODE=sso` is verified only against a
-  local test issuer; no app registration exists yet. The steps and the
-  Entra-specific traps are in [docs/deploy-entra.md](docs/deploy-entra.md);
-  budget a debugging loop for AADSTS errors.
-- **Raw transcript upload** is consciously dropped, not deferred: per-turn
-  capture (`supermemory_save_turn`, driven by the hooks in `plugin/`) covers its
-  use case without the single-use upload-ticket proxy it would require (see
-  [plugin/README.md](plugin/README.md)). The seam is `AddDocument`.
-- **Memory *retrieval* is still advisory.** Saving is enforced by the Stop hook,
-  but an `mcp_tool` hook's result never reaches the model's context and the
-  SessionStart hook fires before MCP servers connect, so fetching still depends
-  on static directives the model must act on. See [plugin/README.md](plugin/README.md).
-- **Self-hosted distillation quality** is unverified: whether
-  `supermemory_get_profile` returns something useful after real `add_memories`
-  writes needs a live check; if it is weak, the instructions should favor
-  `supermemory_search` for context.
-- **CI pipeline / ECR terraform / kustomize deploy** — mirror driftlock-mcp's
-  when this graduates from dev.
-- **Audit retention**: the design doc requires ≥90 days; that is the deploy
-  pipeline's job (ship stdout to the log store), not this binary's.
-- **Scoped keys**: upstream has `POST /v3/auth/scoped-key` (hosted/enterprise).
-  If the self-hosted binary ever ships it, gateway-minted per-user keys would
-  shrink the master-key blast radius without changing the tag scheme.

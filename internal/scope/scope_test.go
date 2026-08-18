@@ -87,7 +87,7 @@ func TestNew_IdentityCaseIsSignificant(t *testing.T) {
 	}
 }
 
-// TestResolve_Corpus is the design doc §9.2 table: every tricky supplied value
+// TestResolve_Corpus checks that every tricky supplied value
 // is either rejected or lands safely inside the caller's own namespace.
 func TestResolve_Corpus(t *testing.T) {
 	s := mustScope(t, "sondre")

@@ -5,9 +5,8 @@ registration and the traps that cost a debugging loop each. The provider-generic
 behavior (JWT verification, RFC 9728 discovery, identity claims) is in the
 [SSO section of the README](../README.md#sso-auth_modesso).
 
-> **Not done yet — this is the ops to-do**, and nothing below has been run
-> against a live tenant. The `sso` path is verified only against a local test
-> issuer.
+> The `sso` path is verified against a local test issuer; nothing below has
+> been run against a live tenant yet.
 
 ## App registration
 
