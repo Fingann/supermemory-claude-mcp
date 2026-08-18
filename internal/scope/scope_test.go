@@ -38,18 +38,52 @@ func mustScope(t *testing.T, userID string) Scope {
 func TestNew_RejectsInvalidUserIDs(t *testing.T) {
 	for _, id := range []string{
 		"",                      // empty
-		"Sondre",                // uppercase (must be pre-normalized)
 		"a:b",                   // delimiter would break the tag structure
 		"user with space",       // whitespace
-		strings.Repeat("a", 37), // beyond the 36-char (Entra oid GUID) budget
+		"auth0|abc123",          // provider-shaped but unusable in a tag
+		"user@example.com",      // ditto
+		strings.Repeat("a", 65), // beyond the 64-char identity budget
 	} {
 		if _, err := New(id, nil); err == nil {
 			t.Errorf("New(%q): expected error", id)
 		}
 	}
-	// A 36-char Entra oid GUID must be a valid user ID as-is.
-	if _, err := New("2f0e8a4c-9d31-4b7a-8f6e-1c2d3e4f5a6b", nil); err != nil {
-		t.Errorf("New(oid GUID): unexpected error: %v", err)
+	for name, id := range map[string]string{
+		"entra oid GUID":     "2f0e8a4c-9d31-4b7a-8f6e-1c2d3e4f5a6b",
+		"entra sub":          "AAAAAAAAAAAAAAAAAAAAAHVzZXItc3ViamVjdC1pZA",
+		"mixed case subject": "Sondre",
+		"at the 64 cap":      strings.Repeat("a", 64),
+	} {
+		if _, err := New(id, nil); err != nil {
+			t.Errorf("New(%s = %q): unexpected error: %v", name, id, err)
+		}
+	}
+}
+
+// TestNew_IdentityCaseIsSignificant: identities arrive verbatim from an identity
+// provider, where subject values are case-sensitive. Folding case here would
+// merge two distinct users into one namespace — a cross-user data leak, so the
+// namespaces must stay disjoint in both directions.
+func TestNew_IdentityCaseIsSignificant(t *testing.T) {
+	lower := mustScope(t, "casesubject")
+	upper := mustScope(t, "CaseSubject")
+
+	lowerTag, _, err := lower.Resolve("notes", Read)
+	if err != nil {
+		t.Fatalf("Resolve for the lowercase identity: %v", err)
+	}
+	upperTag, _, err := upper.Resolve("notes", Read)
+	if err != nil {
+		t.Fatalf("Resolve for the mixed-case identity: %v", err)
+	}
+	if lowerTag == upperTag {
+		t.Fatalf("two identities differing only in case resolved to the same tag %q", lowerTag)
+	}
+	if lower.Allowed(upperTag) || upper.Allowed(lowerTag) {
+		t.Fatal("case-different identities must not be able to read each other's tags")
+	}
+	if lower.Owns(upperTag) || upper.Owns(lowerTag) {
+		t.Fatal("case-different identities must not own each other's tags")
 	}
 }
 
@@ -107,19 +141,50 @@ func TestResolve_SharedWriteDeniedForNonWriter(t *testing.T) {
 	}
 }
 
-// TestResolve_LengthBudget: a max-length user ID (36, the Entra oid size) plus
-// a max-length supplied tag exceeds upstream's 100-char containerTag limit
-// (5+36+1+60 = 102), so Resolve must enforce the final-tag length explicitly.
+// TestResolve_LengthBudget: an identity and a project name that are each
+// individually valid can still overflow upstream's containerTag limit together,
+// so Resolve must enforce the final length explicitly rather than trusting the
+// two regexes. The budget shrinks as the identity grows, which is the practical
+// consequence of choosing a long OIDC claim (see userIDRe).
 func TestResolve_LengthBudget(t *testing.T) {
-	longUser := strings.Repeat("u", 36)
-	s := mustScope(t, longUser)
-	if _, _, err := s.Resolve(strings.Repeat("a", 60), Read); !errors.Is(err, ErrInvalidTag) {
-		t.Fatalf("expected ErrInvalidTag for a 102-char final tag, got %v", err)
+	tests := []struct {
+		name       string
+		userID     string
+		maxProject int // longest project that still fits
+	}{
+		{name: "entra oid GUID", userID: "2f0e8a4c-9d31-4b7a-8f6e-1c2d3e4f5a6b", maxProject: 58},
+		{name: "entra sub", userID: strings.Repeat("s", 43), maxProject: 51},
+		{name: "at the identity cap", userID: strings.Repeat("u", 64), maxProject: 30},
 	}
-	// 58 supplied chars fit exactly: 5+36+1+58 = 100.
-	tag, _, err := s.Resolve(strings.Repeat("a", 58), Read)
-	if err != nil || len(tag) != 100 {
-		t.Fatalf("expected a 100-char final tag, got len=%d err=%v", len(tag), err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := mustScope(t, tt.userID)
+
+			tag, _, err := s.Resolve(strings.Repeat("a", tt.maxProject), Read)
+			if err != nil {
+				t.Fatalf("a %d-char project must fit: %v", tt.maxProject, err)
+			}
+			if len(tag) != MaxFinalTagLen {
+				t.Fatalf("expected a %d-char final tag, got %d (%q)", MaxFinalTagLen, len(tag), tag)
+			}
+			if _, _, err := s.Resolve(strings.Repeat("a", tt.maxProject+1), Read); !errors.Is(err, ErrInvalidTag) {
+				t.Fatalf("one char over the budget must be rejected, got %v", err)
+			}
+		})
+	}
+}
+
+// TestResolve_LengthErrorNamesTheLimit: the operator-facing half of the bound.
+// An LLM (or a human reading the audit log) has to be able to tell a too-long
+// project apart from a charset rejection, so the message states the limit.
+func TestResolve_LengthErrorNamesTheLimit(t *testing.T) {
+	s := mustScope(t, strings.Repeat("u", 64))
+	_, _, err := s.Resolve(strings.Repeat("a", 60), Read)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if !strings.Contains(err.Error(), "100") {
+		t.Fatalf("error should cite the %d-char limit, got %v", MaxFinalTagLen, err)
 	}
 }
 
@@ -365,7 +430,11 @@ func FuzzResolve(f *testing.F) {
 	}
 	shared := testShared()
 	scopes := []Scope{}
-	for _, uid := range []string{"sondre", "alice"} {
+	// The last two are SSO-shaped identities: a mixed-case subject and one at the
+	// length cap, where the tag budget is tightest. The namespace-escape and
+	// length invariants below have to hold for those too, not just for short
+	// static-token user IDs.
+	for _, uid := range []string{"sondre", "alice", "MixedCaseSubject", strings.Repeat("u", 64)} {
 		s, err := New(uid, shared)
 		if err != nil {
 			f.Fatal(err)
@@ -438,7 +507,7 @@ func FuzzResolvePassthrough(f *testing.F) {
 				if sharedHit {
 					t.Fatalf("Resolve(%q) reported a shared hit: passthrough has no allowlist", supplied)
 				}
-				if len(tag) > maxFinalTagLen {
+				if len(tag) > MaxFinalTagLen {
 					t.Fatalf("Resolve(%q) produced an over-long tag (%d chars)", supplied, len(tag))
 				}
 			}

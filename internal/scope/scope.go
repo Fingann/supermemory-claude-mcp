@@ -59,10 +59,13 @@ const (
 	defaultTag = "default"
 	// userPrefix starts every personal final tag; banned in shared upstream tags.
 	userPrefix = "user:"
-	// maxFinalTagLen is supermemory's containerTag length limit. Checked
+	// MaxFinalTagLen is supermemory's containerTag length limit. Checked
 	// explicitly in Resolve because the regex arithmetic alone does not
-	// guarantee it (5 + 36 + 1 + 60 = 102 > 100).
-	maxFinalTagLen = 100
+	// guarantee it: an identity and a project name that are each individually
+	// valid can still overflow together (5 + 64 + 1 + 60 = 130 > 100). Exported
+	// so operator-facing messages elsewhere can cite the real bound instead of
+	// repeating the number.
+	MaxFinalTagLen = 100
 )
 
 var (
@@ -70,9 +73,22 @@ var (
 	// forbidden so the `user:<id>:<tag>` structure is unambiguous — this is the
 	// anti-prefix-smuggling rule (design doc §3.1); do not relax it.
 	suppliedTagRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,60}$`)
-	// userIDRe validates the authenticated user ID used in the prefix. 36 chars
-	// so a future Entra `oid` (a GUID) is a valid UserID without a mapping layer.
-	userIDRe = regexp.MustCompile(`^[a-z0-9_-]{1,36}$`)
+	// userIDRe validates the authenticated user ID used in the prefix. Under
+	// AUTH_MODE=sso this value is whatever claim the operator configured, taken
+	// verbatim from the identity provider, so it must accept realistic subject
+	// values: an Entra `oid` is a 36-char GUID, but a `sub` is commonly ~43
+	// characters of MIXED-CASE base64url.
+	//
+	// Case is significant and identities are NEVER normalized. Folding case
+	// would map two distinct subjects (`aB…` and `Ab…` are different users at
+	// the provider) onto one namespace — a cross-user data leak, which is the
+	// exact failure this package exists to prevent.
+	//
+	// 64 covers those values while leaving a workable project budget: `user:`
+	// (5) + 64 + `:` (1) = 70, so 30 characters remain for the project name
+	// inside MaxFinalTagLen. `:` stays banned — that is the anti-prefix-
+	// smuggling rule, not a charset preference.
+	userIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 	// passthroughTagRe validates a tag that will be sent upstream verbatim. It
 	// is a deliberate superset of suppliedTagRe: passthrough addresses
 	// PRE-EXISTING upstream tags, including ones this gateway itself wrote
@@ -169,9 +185,9 @@ func (s Scope) Resolve(supplied string, p Permission) (tag string, sharedHit boo
 		return "", false, fmt.Errorf("tag %q must match %s: %w", supplied, suppliedTagRe, ErrInvalidTag)
 	}
 	final := userPrefix + s.UserID + ":" + supplied
-	if len(final) > maxFinalTagLen {
+	if len(final) > MaxFinalTagLen {
 		return "", false, fmt.Errorf("tag %q: final tag %q exceeds %d chars: %w",
-			supplied, final, maxFinalTagLen, ErrInvalidTag)
+			supplied, final, MaxFinalTagLen, ErrInvalidTag)
 	}
 	return final, false, nil
 }
