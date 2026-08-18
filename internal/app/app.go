@@ -74,6 +74,20 @@ func Run() error {
 	}
 
 	mux.Handle("/mcp", handler)
+	if cfg.Auth.Mode == config.AuthModeSSO {
+		// Deliberately outside the bearer middleware: a client discovers where to
+		// authenticate by reading this document, which it must therefore be able
+		// to read with no token at all. It contains no secrets — only the
+		// resource identifier, its authorization servers, and the scopes to ask
+		// for. Mounted only under sso, since no other mode has an authorization
+		// server to point at.
+		mux.Handle("/.well-known/oauth-protected-resource", mcpserver.ProtectedResourceMetadataHandler(cfg))
+		slog.Info("serving protected-resource metadata",
+			"path", "/.well-known/oauth-protected-resource",
+			"resource", cfg.Metadata.ResourceURL,
+			"authorization_servers", cfg.Metadata.AuthorizationServers,
+			"scopes_supported", cfg.Metadata.ScopesSupported)
+	}
 	// Unauthenticated liveness/readiness endpoint, keeping probes off the
 	// auth surface.
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
