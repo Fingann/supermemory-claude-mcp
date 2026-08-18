@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"supermemory-mcp/internal/scope"
 	"time"
@@ -258,17 +259,27 @@ func parseAuthMode(raw string) (AuthMode, error) {
 	}
 }
 
+// setting pairs an env var name with its loaded value, so a presence check can
+// report the variable an operator has to fix rather than a struct field.
+type setting struct{ name, value string }
+
 // loadSSO validates and completes the OIDC and protected-resource-metadata
 // settings. Under AUTH_MODE=sso the four provider/resource URLs are required;
 // under any other mode a configured OIDC_ISSUER or OIDC_AUDIENCE is a startup
 // error, for the same reason AUTH_TOKENS is: a deployment that meant to enable
 // SSO and mistyped AUTH_MODE must not come up unauthenticated instead.
 func loadSSO(cfg *Config, mode AuthMode) error {
+	// Neither of these two has a default, so the loaded value IS the configured
+	// value — which is what makes them the honest signal of intent to run SSO.
+	provider := []setting{
+		{"OIDC_ISSUER", cfg.OIDC.Issuer},
+		{"OIDC_AUDIENCE", cfg.OIDC.Audience},
+	}
 	if mode != AuthModeSSO {
-		for _, v := range []string{"OIDC_ISSUER", "OIDC_AUDIENCE"} {
-			if env(v, "") != "" {
+		for _, p := range provider {
+			if p.value != "" {
 				return fmt.Errorf("%s is set but AUTH_MODE is %q: set AUTH_MODE=sso or unset %s "+
-					"— refusing to ignore identity-provider configuration", v, mode, v)
+					"— refusing to ignore identity-provider configuration", p.name, mode, p.name)
 			}
 		}
 		// Nothing in these blocks means anything without a verifier; leave them
@@ -279,13 +290,11 @@ func loadSSO(cfg *Config, mode AuthMode) error {
 		return nil
 	}
 
-	required := []struct{ name, value string }{
-		{"OIDC_ISSUER", cfg.OIDC.Issuer},
-		{"OIDC_AUDIENCE", cfg.OIDC.Audience},
+	resource := []setting{
 		{"MCP_RESOURCE_URL", cfg.Metadata.ResourceURL},
 		{"MCP_RESOURCE_METADATA_URL", cfg.Metadata.ResourceMetadataURL},
 	}
-	for _, r := range required {
+	for _, r := range slices.Concat(provider, resource) {
 		if r.value == "" {
 			return fmt.Errorf(`%s is required when AUTH_MODE is "sso"`, r.name)
 		}
