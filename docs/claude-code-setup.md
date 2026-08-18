@@ -89,6 +89,11 @@ credential of its own, prompts for nothing, and costs no model turn.
 echoed a secret back to you, that goes too. Your prompts are not captured unless
 you opt in. `plugin/README.md` has the details and the off switch.
 
+In a repository that has no memory yet, seed its bucket with
+`/supermemory:index` (run from the repo root) — it surveys the codebase and
+saves one idempotent index document that profile and search can return from the
+first session onward.
+
 ## Auto-approve the read-only tools without the plugin
 
 If you would rather not install the plugin, the auto-approve half is six lines of

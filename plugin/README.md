@@ -123,6 +123,20 @@ Diagnoses the wiring: whether a server is named exactly `supermemory`, whether i
 answers `supermemory_list_projects`, and which bucket this repository's captures
 land in. It reports; it does not fix.
 
+## `/supermemory:index`
+
+Solves the cold start: a fresh repository's bucket has nothing for
+`supermemory_get_profile` or `supermemory_search` to return until turns
+accumulate. The command surveys the repo (~20–40 tool calls: ecosystem,
+architecture, conventions, key files) and saves **one** document to
+`repo_<name>` with a stable customId (`repo-index-<name>`), so re-running it
+replaces the index instead of duplicating it. It deliberately records what
+CLAUDE.md *doesn't* cover, since that file is injected every session anyway.
+Run it from the repository root — a subdirectory session would index into the
+subdirectory's bucket — once when adopting the plugin in a repo, and again
+after big structural changes; the document's trailing `Indexed <date> at
+commit <sha>` line makes staleness visible in search results.
+
 ## Turning it off
 
 A down gateway costs you nothing, which is the problem. Measured headlessly
