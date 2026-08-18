@@ -1,9 +1,9 @@
-// Package auth provides the inbound token verifier. The dev implementation is
-// a static bearer-token map from config; Entra ID later replaces ONLY the
-// constructor in this package (returning the same go-sdk auth.TokenVerifier,
-// with the token's oid claim as UserID — see driftlock-mcp's newTokenVerifier
-// for the shape). Everything downstream keys off TokenInfo.UserID and stays
-// untouched.
+// Package auth provides the inbound token verifiers behind the go-sdk's
+// auth.TokenVerifier seam: NewStaticVerifier over a static AUTH_TOKENS map for
+// development, and NewOIDCVerifier (oidc.go) over an identity provider's JWT
+// access tokens for production. Both produce a TokenInfo whose UserID is the
+// verified identity; everything downstream keys off that field alone and cannot
+// tell the two apart.
 package auth
 
 import (
