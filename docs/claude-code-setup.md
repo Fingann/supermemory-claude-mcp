@@ -8,26 +8,26 @@ model does on its own, and an optional plugin of static files (`plugin/`) makes
 the saving half happen whether the model cooperates or not.
 
 > Status: the gateway's `AUTH_MODE=sso` path is implemented and verified against
-> a local test issuer, but **no identity-provider app registration exists yet**,
-> so nothing below has been run against a real deployment. The client IDs and
-> hostnames are placeholders until ops completes the registration (see the
-> deployment example in [deploy-entra.md](deploy-entra.md)).
+> a local test issuer, and the Entra app registration exists (values below are
+> the live ones — see [deploy-entra.md](deploy-entra.md) for the record).
+> Pending: tenant-wide admin consent on `mcp-client` and the gateway's actual
+> deployment at `mcp.supermemory.sharedsvc.gdo.priv`.
 
 ## Connect
 
 ```sh
 claude mcp add --transport http \
-  --client-id <client-id> --callback-port 9473 \
-  supermemory https://supermemory-mcp.<host>/mcp
+  --client-id 5de62453-6380-4441-b8a8-82e79c81870a --callback-port 9473 \
+  supermemory https://mcp.supermemory.sharedsvc.gdo.priv/mcp
 ```
 
 Then `/mcp` → **Authenticate**. A browser window opens once; Claude Code
 refreshes the token by itself from then on. The `--client-id` and
 `--callback-port` come from the shared public client registration and are not
 per-user secrets — the callback port is fixed by that registration's redirect
-URI, so it cannot be changed locally. Take both values, and the host to use, from
-the existing `driftlock-mcp` deployment: it is already connected with the same
-registration and is the host-naming precedent to follow.
+URI, so it cannot be changed locally. They are the same values the existing
+`driftlock-mcp` and `fauna-mcp` connections use: one shared public client
+serves every MCP server in the tenant.
 
 Discovery does the rest: the gateway answers an unauthenticated request with
 `WWW-Authenticate: Bearer resource_metadata=...`, Claude Code reads
@@ -43,9 +43,9 @@ For a repository whose whole team should get memory, check the connection in:
   "mcpServers": {
     "supermemory": {
       "type": "http",
-      "url": "https://supermemory-mcp.<host>/mcp",
+      "url": "https://mcp.supermemory.sharedsvc.gdo.priv/mcp",
       "oauth": {
-        "clientId": "<client-id>",
+        "clientId": "5de62453-6380-4441-b8a8-82e79c81870a",
         "callbackPort": 9473
       }
     }
@@ -77,22 +77,68 @@ claude plugin install supermemory
 Or, to try it straight from a checkout without a marketplace:
 `claude --plugin-dir ./plugin`.
 
-The plugin is static files only. It wires four hooks: a SessionStart directive
-telling the model to fetch your profile, a UserPromptSubmit reminder to search
-before answering from nothing, a PreToolUse rule that auto-approves the read-only
-tools, and — the one that is genuinely deterministic — a Stop hook that calls
-`supermemory_save_turn` with the turn's final assistant message. That last one
-runs over Claude Code's own authenticated MCP connection, so it needs no
-credential of its own, prompts for nothing, and costs no model turn.
+The plugin is static files only. It wires five hooks: a SessionStart directive
+telling the model to fetch your profile, a second SessionStart hook that
+injects the optional `supermemory.yaml` config files (below), a
+UserPromptSubmit reminder to search before answering from nothing, a PreToolUse
+rule that auto-approves the read-only tools, and — the one that is genuinely
+deterministic — a Stop hook that calls `supermemory_save_turn` with the turn's
+final assistant message. That last one runs over Claude Code's own
+authenticated MCP connection, so it needs no credential of its own, prompts for
+nothing, and costs no model turn.
 
 **It uploads the assistant's final message on every turn.** If the assistant
 echoed a secret back to you, that goes too. Your prompts are not captured unless
 you opt in. `plugin/README.md` has the details and the off switch.
 
 In a repository that has no memory yet, seed its bucket with
-`/supermemory:index` (run from the repo root) — it surveys the codebase and
-saves one idempotent index document that profile and search can return from the
-first session onward.
+`/supermemory:index` — it surveys the codebase and saves one idempotent index
+document that profile and search can return from the first session onward. The
+bucket is derived from the git root, so it works from a subdirectory too.
+
+### Per-repo bucket config: `.claude/supermemory.yaml`
+
+By default a session's memory lives in `repo_<name>`, derived from the
+repository. An optional `supermemory.yaml` overrides that default and names the
+shared buckets a session should know about. Two scopes, injected at session
+start by the plugin:
+
+- `~/.claude/supermemory.yaml` — **user scope**: your standing `team_buckets`,
+  known to every session on this machine.
+- `<repo>/.claude/supermemory.yaml` — **repo scope**: this repository's default
+  `bucket`. Repo wins for `bucket`; `team_buckets` lists merge.
+
+```yaml
+# Default bucket for sessions (repo scope usually sets this).
+# Used for profile loads, recall searches, and curated memory/document writes.
+# Automatic turn captures are NOT affected (they derive from cwd server-side).
+bucket: repo_shared-infra
+
+# Buckets worth knowing about, so the agent can offer them when saving or
+# fetching team knowledge mid-session (user scope usually sets these).
+team_buckets:
+  - name: geodata-platform
+    description: Cross-team platform conventions and decisions
+```
+
+**Team setup:** under `SCOPE_MODE=enforced` a genuinely shared bucket exists
+only if the gateway's deploy-time `SHARED_TAGS` allowlist declares it, with
+read/write access per member — a name that isn't on that list resolves into
+each writer's own namespace, so teammates would silently write to private
+buckets that happen to share a name. Once the alias exists, check a repo-scope
+file with `bucket: <alias>` into the repository, and every teammate's sessions
+in that repo read from and write curated memories to the shared bucket by
+default. The file only selects a bucket; access is granted server-side.
+
+The one thing the config cannot redirect is the automatic per-turn capture: the
+Stop hook's `save_turn` derives its bucket from the working directory
+server-side and takes no project override, so auto captures always land in
+`repo_<cwd-basename>`. Curated writes, profile loads, and recall follow the
+config; `plugin/README.md` covers the mechanics.
+
+Mid-session, `/supermemory:load <bucket>` pulls a named bucket's contents into
+context, and `/supermemory:project` switches the session's default (with an
+offer to persist it into the file).
 
 ## Auto-approve the read-only tools without the plugin
 
@@ -154,10 +200,12 @@ can therefore write to memory without the model's involvement, but it cannot han
 the model what it read. Injection stays a static directive — the plugin's
 SessionStart text plus the server instructions — that the model has to act on.
 
-The remaining escalation path, if recall still misses things, is an authenticated
-hook that fetches the profile itself and prints it to stdout, where a command
-hook's output *is* injected. That needs a credential in the hook process, which
-is exactly what this design avoids, so it is not built.
+When a session ignores the directive, `/supermemory:load` loads the profile on
+demand — a typed command the model acts on, unlike a paragraph it may skim. The
+remaining escalation path beyond that, if recall still misses things, is an
+authenticated hook that fetches the profile itself and prints it to stdout,
+where a command hook's output *is* injected. That needs a credential in the
+hook process, which is exactly what this design avoids, so it is not built.
 
 Under `SCOPE_MODE=enforced` your memories are namespaced by your verified
 identity (`user:<id>:<project>`) and no other user can read or write them.
@@ -170,10 +218,11 @@ HMAC request signing, a legacy 15-tag fan-out, a Stop-hook transcript capture
 with tracker diffing, a self-update check, and a suite of skills and scripts.
 None of that is here:
 
-- **No hook runtime** — no Node, no binary, no scripts, no `jq`. The plugin is
-  static files; the only executable in a hook is `cat`. Everything that needs a
-  decision (which project, whether the turn is worth keeping) happens gateway-side
-  in Go, where it is testable.
+- **No hook runtime** — no Node, no binary, no script files, no `jq`. The
+  plugin is static files; the only executables in hooks are `cat` and one
+  `git rev-parse` (to find the repo's config file from a subdirectory).
+  Everything that needs a decision (which project, whether the turn is worth
+  keeping) happens gateway-side in Go, where it is testable.
 - **No OAuth-flow scripts or credential files** — Claude Code's built-in MCP
   OAuth does the flow and the refresh, and the `mcp_tool` hook rides that same
   connection instead of holding a token of its own.

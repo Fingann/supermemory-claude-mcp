@@ -1,6 +1,6 @@
 ---
 description: Survey this repository and save one idempotent index document to its memory bucket
-allowed-tools: Read, Glob, Grep, Bash(git log:*), Bash(git ls-files:*), mcp__supermemory__supermemory_add_document, mcp__supermemory__supermemory_get_document
+allowed-tools: Read, Glob, Grep, Bash(git rev-parse:*), Bash(git log:*), Bash(git ls-files:*), mcp__supermemory__supermemory_add_document, mcp__supermemory__supermemory_get_document
 ---
 
 Survey this repository and file **one** index document in its memory bucket, so
@@ -10,22 +10,25 @@ replaces the document; it never creates a second one.
 
 ## Bucket and id — get these right first
 
-- **`project`** is `repo_` + the last path element of the current working
-  directory, sanitized: every run of characters outside `[a-zA-Z0-9_-]`
-  collapses to a single `-`, leading and trailing `-` are trimmed, case is
-  preserved. So `next.js-app` → `repo_next-js-app`, `supermemory-mcp` →
-  `repo_supermemory-mcp`. This is the same derivation the gateway applies to
-  the Stop hook's automatic captures, which is the point — the index lands in
-  the bucket those captures already fill.
+- **`project`** is `repo_` + the basename of the **repository root** — run
+  `git rev-parse --show-toplevel` and take its last path element (fall back to
+  the current working directory's basename only if that fails, i.e. outside a
+  repository). Sanitize it the way the gateway does: every run of characters
+  outside `[a-zA-Z0-9_-]` collapses to a single `-`, leading and trailing `-`
+  are trimmed, case is preserved. So `next.js-app` → `repo_next-js-app`,
+  `supermemory-mcp` → `repo_supermemory-mcp`. For a session started at the
+  repository root this matches the bucket the Stop hook's automatic captures
+  already fill, which is the point.
 - **`customId`** is `repo-index-` + that same sanitized name (without the
   `repo_` prefix), e.g. `repo-index-supermemory-mcp`. The repo-name suffix is
   **mandatory**: the gateway passes customId verbatim upstream, unscoped, so a
   bare `repo-index` would collide across repositories. The customId is what
   makes a re-run an upsert instead of a duplicate.
 - If the session was started in a **subdirectory** of the repository, the
-  automatic captures are filed under the subdirectory's basename, not the
-  repo's. Tell the user to re-run from the repository root rather than
-  guessing which bucket they meant.
+  index still lands in the repository root's bucket — that is what the
+  git-root derivation buys. But this session's automatic captures are filed
+  under the *subdirectory's* basename (the Stop hook only has the cwd), so
+  mention that divergence in one line.
 
 ## Read CLAUDE.md first — as input, not as content
 

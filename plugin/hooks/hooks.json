@@ -2,11 +2,17 @@
   "hooks": {
     "SessionStart": [
       {
-        "matcher": "startup|clear|compact",
+        "matcher": "startup|resume|clear|compact|fork",
         "hooks": [
           {
             "type": "command",
             "command": "cat \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.md\"",
+            "shell": "bash",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "root=$(git rev-parse --show-toplevel 2>/dev/null) || root=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; for s in \"user:$HOME\" \"project:$root\"; do f=\"${s#*:}/.claude/supermemory.yaml\"; [ -f \"$f\" ] && { echo \"<supermemory-config scope=\\\"${s%%:*}\\\">\"; cat \"$f\"; echo '</supermemory-config>'; }; done; true",
             "shell": "bash",
             "timeout": 10
           }

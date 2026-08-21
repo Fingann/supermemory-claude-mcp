@@ -33,7 +33,7 @@ MCP client --bearer--> /mcp (StreamableHTTP, modelcontextprotocol/go-sdk)
 - `internal/tools` — the twelve MCP tools; LLM-facing vocabulary (`project`,
   never `containerTag`), error-to-prose mapping, per-call summary log.
 - `internal/smclient` — oapi-codegen output; never hand-edited.
-- `plugin/` — the Claude Code plugin: four hooks, all static files, no runtime.
+- `plugin/` — the Claude Code plugin: five hooks, all static files, no runtime.
   It makes the saving half of memory deterministic; see [plugin/README.md](plugin/README.md).
 
 ## Connecting an MCP client
@@ -61,8 +61,8 @@ short version:
 
 ```sh
 claude mcp add --transport http \
-  --client-id <client-id> --callback-port 9473 \
-  supermemory https://supermemory-mcp.<host>/mcp
+  --client-id 5de62453-6380-4441-b8a8-82e79c81870a --callback-port 9473 \
+  supermemory https://mcp.supermemory.sharedsvc.gdo.priv/mcp
 ```
 
 Then `/mcp` → **Authenticate**. A browser opens once; Claude Code refreshes the
@@ -74,8 +74,8 @@ repository as a project `.mcp.json`:
   "mcpServers": {
     "supermemory": {
       "type": "http",
-      "url": "https://supermemory-mcp.<host>/mcp",
-      "oauth": { "clientId": "<client-id>", "callbackPort": 9473 }
+      "url": "https://mcp.supermemory.sharedsvc.gdo.priv/mcp",
+      "oauth": { "clientId": "5de62453-6380-4441-b8a8-82e79c81870a", "callbackPort": 9473 }
     }
   }
 }
@@ -86,8 +86,9 @@ that name, and under any other name they silently do nothing.
 
 The optional Claude Code plugin (`claude plugin marketplace add <this repo>`
 then `claude plugin install supermemory`, or `claude --plugin-dir ./plugin`
-from a checkout) wires four hooks: a SessionStart directive to load your
-profile, a UserPromptSubmit recall reminder, auto-approval of the read-only
+from a checkout) wires five hooks: a SessionStart directive to load your
+profile, an injection of the optional `.claude/supermemory.yaml` bucket config,
+a UserPromptSubmit recall reminder, auto-approval of the read-only
 tools, and a Stop hook that captures each turn's final assistant message via
 `supermemory_save_turn` over Claude Code's own authenticated connection —
 deterministic saving, no credential of its own, no model turn. Be aware that
@@ -316,11 +317,11 @@ The production configuration, against an identity provider (the `OIDC_*` and
 ```sh
 SUPERMEMORY_API_KEY=<master-key> \
 AUTH_MODE=sso SCOPE_MODE=enforced \
-OIDC_ISSUER=https://login.microsoftonline.com/<tenant-guid>/v2.0 \
-OIDC_AUDIENCE=<server-app-guid> OIDC_USER_ID_CLAIM=oid \
-MCP_RESOURCE_URL=https://supermemory-mcp.<host>/ \
-MCP_RESOURCE_METADATA_URL=https://supermemory-mcp.<host>/.well-known/oauth-protected-resource \
-MCP_SCOPES_SUPPORTED=https://supermemory-mcp.<host>//mcp.tools \
+OIDC_ISSUER=https://login.microsoftonline.com/202e0187-92c7-416f-b2c8-713686ef68e9/v2.0 \
+OIDC_AUDIENCE=aca08520-210d-4282-8dff-a40966332410 OIDC_USER_ID_CLAIM=oid \
+MCP_RESOURCE_URL=https://mcp.supermemory.sharedsvc.gdo.priv \
+MCP_RESOURCE_METADATA_URL=https://mcp.supermemory.sharedsvc.gdo.priv/.well-known/oauth-protected-resource \
+MCP_SCOPES_SUPPORTED=https://mcp.supermemory.sharedsvc.gdo.priv//mcp.tools \
 go run ./cmd/server
 
 # the discovery document, readable without a token
