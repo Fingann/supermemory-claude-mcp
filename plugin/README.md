@@ -51,7 +51,7 @@ automatically, on every turn, with no prompt and no way to review it first.** If
 the assistant quoted a `.env` file back to you, printed a token from a log, or
 pasted a private key while explaining something, that text is now in your memory
 store. The gateway files it under your own identity (nobody else can read it) and
-skips anything under 80 characters, but it does not and cannot know what is
+skips anything under 250 characters, but it does not and cannot know what is
 sensitive.
 
 **Your prompts are not captured.** That is a deliberate default, not an
@@ -118,7 +118,7 @@ The hook sends four fields and makes no decisions. `supermemory_save_turn` then:
 - derives the project from the last element of `cwd` — `repo_<name>`, sanitized
   into the tag charset (so `next.js-app` becomes `repo_next-js-app`) and
   truncated to fit your identity's share of the 100-character tag budget;
-- skips turns under 80 characters, reporting `{"skipped": true}` as a *success*
+- skips turns under 250 characters, reporting `{"skipped": true}` as a *success*
   (a hook that errored on every "Done." would report failures for working as
   intended);
 - stores the turn as a **document**, not as a verbatim memory, so upstream
@@ -293,7 +293,7 @@ Upstream's plugin captures user prompts as well. To match that, add a second
 
 Understand what you are turning on: every prompt you type in that project gets
 uploaded, including the one where you paste a credential to ask what is wrong
-with it. The 80-character floor filters some of it out, but not that.
+with it. The 250-character floor filters some of it out, but not that.
 
 ## Seeing what the recall hook injects
 

@@ -119,7 +119,7 @@ hook calls it at the end of every turn over the client's own authenticated MCP
 connection, which is what turns saving from something the server instructions
 *ask* for into something that happens regardless. Everything requiring
 judgement happens gateway-side: the project is derived from the last element of
-`cwd`, turns under 80 characters are skipped as chaff (reported as a success),
+`cwd`, turns under 250 characters are skipped as chaff (reported as a success),
 and provenance (`session_id`, `source`, `capture: auto`) rides as document
 metadata rather than content. Captures go through the document path, not
 `add_memories`, so ingestion extracts the decisions instead of storing raw

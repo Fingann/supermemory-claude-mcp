@@ -26,11 +26,17 @@ import (
 
 const (
 	// minTurnChars is the floor for a capture worth storing. Turns below it are
-	// the conversational chaff every session is full of ("Done.", "Yes, that
-	// works", a one-line confirmation): ingesting them costs an upstream
-	// extraction round each and dilutes search results with content that has no
-	// facts in it.
-	minTurnChars = 80
+	// the conversational chaff every session is full of — one-line confirmations
+	// ("Done.", "Yes, that works"), but also the short status narration a turn
+	// ends on while waiting for background work ("both agents are running;
+	// nothing further to do until then"), which clears any floor set for
+	// one-liners. Ingesting chaff costs an upstream extraction round per turn
+	// and dilutes search with content that has no facts in it. Length is only a
+	// proxy, so this floor also drops the occasional short turn that did hold a
+	// fact; that loss is accepted — a fact that fits in a sentence recalls far
+	// better through supermemory_add_memories, which the server instructions
+	// already steer agents toward.
+	minTurnChars = 250
 	// sourceStop is the default provenance marker: the assistant's final message
 	// of a turn, which is what the Stop hook captures.
 	sourceStop = "stop"

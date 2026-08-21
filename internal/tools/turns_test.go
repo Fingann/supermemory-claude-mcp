@@ -9,7 +9,7 @@ import (
 
 // substantialTurn is a capture comfortably over minTurnChars, so tests that are
 // about routing are not accidentally about the skip guard.
-const substantialTurn = "Switched the startup probe to GET /v3/container-tags/list because the vendored spec has /v3/settings as PATCH-only, so the old probe could never return 2xx."
+const substantialTurn = "Switched the startup probe to GET /v3/container-tags/list because the vendored spec has /v3/settings as PATCH-only, so the old probe could never return 2xx. The list endpoint takes no request body and answers an empty filter with 200, which makes it the cheapest authenticated call in the spec, and the probe comment now records that reasoning so a future spec bump does not quietly reintroduce the PATCH-only path."
 
 // TestE2E_SaveTurn_FilesUnderTheDerivedRepoProject: the capture's whole reason
 // for existing is that the hook cannot choose a bucket. It sends a path; the
@@ -129,9 +129,10 @@ func TestE2E_SaveTurn_SkipsTrivialTurnsSuccessfully(t *testing.T) {
 		{name: "one word", content: "Done."},
 		{name: "whitespace only", content: "   \n\t  "},
 		// Whitespace is trimmed before measuring, so padding cannot buy a pass.
-		{name: "short but padded past the floor", content: "  Yes.  " + strings.Repeat(" ", 200)},
-		// 79 two-byte runes: 158 bytes, but only 79 characters. Counting bytes
-		// would hold a Norwegian turn to a lower bar than an English one.
+		{name: "short but padded past the floor", content: "  Yes.  " + strings.Repeat(" ", 2*minTurnChars)},
+		// One rune under the floor in two-byte runes: twice the floor in bytes,
+		// so counting bytes would hold a Norwegian turn to a lower bar than an
+		// English one.
 		{name: "just under the floor in multi-byte text", content: strings.Repeat("æ", minTurnChars-1)},
 	}
 	for _, tt := range tests {
